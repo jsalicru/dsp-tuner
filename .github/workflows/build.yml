@@ -81,6 +81,36 @@ jobs:
             hdiutil create -volname "DSP Tuner" -srcfolder dmg -ov -format UDZO "installers/DSP-Tuner-Mac.dmg"
           fi
           ls -la installers
+      - name: Mac installer (.pkg)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p pkgroot installers
+          cp -R "dist/DSP Tuner.app" pkgroot/
+          pkgbuild --analyze --root pkgroot component.plist
+          # always install into /Applications, even if another copy of the app exists elsewhere
+          plutil -replace 0.BundleIsRelocatable -bool NO component.plist
+          plutil -replace 0.BundleIsVersionChecked -bool NO component.plist
+          pkgbuild --root pkgroot --component-plist component.plist --install-location /Applications \
+            --identifier com.dsptuner.app --version 0.1.0 DSPTuner-component.pkg
+          cat > distribution.xml <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <installer-gui-script minSpecVersion="2">
+            <title>DSP Tuner</title>
+            <welcome file="welcome.html" mime-type="text/html"/>
+            <conclusion file="conclusion.html" mime-type="text/html"/>
+            <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+            <domains enable_localSystem="true"/>
+            <choices-outline><line choice="default"/></choices-outline>
+            <choice id="default" title="DSP Tuner"><pkg-ref id="com.dsptuner.app"/></choice>
+            <pkg-ref id="com.dsptuner.app">DSPTuner-component.pkg</pkg-ref>
+          </installer-gui-script>
+          XML
+          sed -i '' 's/^          //' distribution.xml
+          mkdir -p pkgres
+          echo '<html><body style="font-family:-apple-system;font-size:13px"><h2>DSP Tuner</h2><p>This installs DSP Tuner in your Applications folder.</p><p>Press <b>Continue</b>, then <b>Install</b>.</p></body></html>' > pkgres/welcome.html
+          echo '<html><body style="font-family:-apple-system;font-size:13px"><h2>All set</h2><p>Open <b>DSP Tuner</b> from your Applications folder or Launchpad.</p><p>Turn the car on and plug in the DSP USB cable, and the app will find it.</p></body></html>' > pkgres/conclusion.html
+          productbuild --distribution distribution.xml --resources pkgres --package-path . "installers/DSP-Tuner-Mac-Installer.pkg"
+          pkgutil --payload-files "installers/DSP-Tuner-Mac-Installer.pkg" | head -5
       - name: Windows installer (setup.exe)
         if: runner.os == 'Windows'
         shell: pwsh

@@ -1,7 +1,7 @@
 ## DSP Tuner (latest build)
 
 **Install**
-- **Mac:** open `DSP-Tuner-Mac.dmg` and drag DSP Tuner into Applications. The first time, right-click it and choose **Open** (the app isn't signed with an Apple developer ID).
+- **Mac:** open `DSP-Tuner-Mac-Installer.pkg` and press Continue, then Install. If macOS says it can't be opened, go to System Settings → Privacy & Security and click **Open Anyway**. (`DSP-Tuner-Mac.dmg` is the same app as a drag-to-Applications disk image.)
 - **Linux (x86-64):** download `DSP-Tuner-Linux-x86_64.AppImage`, make it executable (`chmod +x`), and run it. See the README for serial-port permissions.
 - **Windows:** run `DSP-Tuner-Setup.exe`. If SmartScreen appears, click **More info → Run anyway**. Install the CH340 USB driver (`usb drive.EXE` from the DSP's software) once.
 

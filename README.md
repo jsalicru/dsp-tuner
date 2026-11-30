@@ -10,13 +10,13 @@ Get the latest build from the **[Releases page](../../releases/tag/latest)**.
 
 | | File | Install |
 |---|---|---|
-| **Mac** (Apple Silicon) | `DSP-Tuner-Mac.dmg` | Open the .dmg and drag **DSP Tuner** into **Applications**. |
+| **Mac** (Apple Silicon) | `DSP-Tuner-Mac-Installer.pkg` | Double-click it, then press **Continue** and **Install**. DSP Tuner goes into Applications. (`DSP-Tuner-Mac.dmg` is the same app as a drag-to-Applications disk image.) |
 | **Windows** 10/11 (64-bit) | `DSP-Tuner-Setup.exe` | Run it and follow the wizard. It adds a Start menu entry, an optional desktop icon, and an uninstaller in Apps & Features. |
 | **Linux** (64-bit Intel/AMD: Ubuntu 22.04+, Fedora, Mint, …) | `DSP-Tuner-Linux-x86_64.AppImage` | One file, nothing to install. Make it executable (right-click → Properties → Allow executing, or `chmod +x DSP-Tuner-Linux-x86_64.AppImage`) and double-click it. |
 
 **First launch warnings.** The apps aren't signed with a paid Apple or Microsoft certificate, so each system warns you once.
 
-- **Mac:** if macOS says the app can't be opened, right-click **DSP Tuner** in Applications and choose **Open**, then **Open** again. Or go to System Settings → Privacy & Security and click **Open Anyway**.
+- **Mac:** if macOS says the installer or the app can't be opened, go to System Settings → Privacy & Security, scroll down, and click **Open Anyway** next to the message about DSP Tuner. On macOS 14 and older you can instead right-click the file and choose **Open**.
 - **Windows:** if SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**.
 
 **USB driver.** The DSP talks over a CH340 USB-serial chip.

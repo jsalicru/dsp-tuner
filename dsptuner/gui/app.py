@@ -698,4 +698,11 @@ def main(argv=None):
     app.setStyle("Fusion")
     app.setStyleSheet(T.QSS)
     w = MainWindow(); w.show()
+    selftest = os.environ.get("DSPTUNER_SELFTEST")
+    if selftest:  # used by CI: open the window, then write "ok" and quit
+        def _done():
+            with open(selftest, "w") as f:
+                f.write("ok")
+            app.quit()
+        QtCore.QTimer.singleShot(1500, _done)
     return app.exec()

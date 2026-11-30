@@ -36,6 +36,14 @@ jobs:
         run: |
           find dist -iname "*QtWidgets*" | head -3 | grep . 
           find dist -path "*dsptuner*" | head -3 | grep . || grep -c dsptuner "build/DSP Tuner/xref-DSP Tuner.html"
+      - name: Launch the built app
+        shell: bash
+        env: {QT_QPA_PLATFORM: offscreen, DSPTUNER_SELFTEST: "${{ runner.temp }}/selftest.txt"}
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then exe="dist/DSP Tuner.app/Contents/MacOS/DSP Tuner"; else exe="dist/DSP Tuner/DSP Tuner.exe"; fi
+          "$exe" &
+          for i in $(seq 1 60); do [ -f "$DSPTUNER_SELFTEST" ] && break; sleep 2; done
+          cat "$DSPTUNER_SELFTEST"
       - name: Package (Mac)
         if: runner.os == 'macOS'
         run: ditto -c -k --keepParent "dist/DSP Tuner.app" "DSP-Tuner-Mac.zip"

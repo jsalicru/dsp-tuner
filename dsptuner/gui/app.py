@@ -20,11 +20,12 @@ from ..measure import AudioSession, MicCalibration, list_audio_devices
 from ..simulator import SimulatedDsp, VirtualCar
 from ..transport import Link, SerialTransport, TrafficLog, list_ports
 from . import theme as T
-from .widgets import CarView, ChannelTile, EqStrip
+from .widgets import CarView, ChannelTile, EqStrip, QrView
 
 SIM_LABEL = "Simulator (virtual car, no hardware)"
 APP_NAME = "DSP Tuner"
 WIRELESS_HINTS = ("iphone", "ipad", "airpods", "continuity")
+PHONE_LABEL = "Phone over Wi-Fi (iPhone or Android)"
 
 T.setup_pyqtgraph()
 
@@ -93,6 +94,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.result: Optional[TuneResult] = None
         self.audio: Optional[AudioSession] = None
         self.mic_cal: Optional[MicCalibration] = None
+        self.phone_server = None
         self.cur_ch = 1
         self.freqs = log_freqs()
         self.bridge = Bridge()
@@ -279,7 +281,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_tune = QtWidgets.QPushButton("Measure and auto-tune"); self.btn_tune.setObjectName("primary")
         self.btn_apply = QtWidgets.QPushButton("Apply to DSP"); self.btn_apply.setEnabled(False)
         self.btn_tune.clicked.connect(self.start_tune); self.btn_apply.clicked.connect(self.apply_tune)
-        for title, rows in (("Microphone", [("Input", self.audio_in), ("Channel", self.mic_ch), ("", self.wireless), ("", self.cal_btn)]),
+        self.phone_box = self._build_phone_box()
+        for title, rows in (("Microphone", [("Input", self.audio_in), ("", self.phone_box), ("Channel", self.mic_ch), ("", self.wireless), ("", self.cal_btn)]),
                             ("Playback", [("Output", self.audio_out), ("Sweep level", self.sweep_level)]),
                             ("Sound", [("Style", self.target), ("Bass boost", self.bass), ("Treble tilt", self.treble)]),
                             ("Limits", [("Max boost", self.max_boost), ("Bands / ch", self.max_bands), ("", self.use_xo)])):
@@ -290,11 +293,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tune_info = QtWidgets.QLabel("Simulator mode measures a virtual car. With the real DSP, the mic goes where your head is.")
         self.tune_info.setWordWrap(True); self.tune_info.setObjectName("muted")
         f.addRow(self.tune_info)
-        left = panel(f, title="Auto-tune", stretch=True); left.setFixedWidth(380)
-        self.audio_in.currentTextChanged.connect(self._input_changed)
+        left = panel(f, title="Auto-tune", stretch=True)
+        scroll = QtWidgets.QScrollArea(); scroll.setWidget(left); scroll.setWidgetResizable(True)
+        scroll.setFixedWidth(400); scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        self.audio_in.addItem(PHONE_LABEL, "phone")
         for d in list_audio_devices():
             self.audio_in.addItem(d); self.audio_out.addItem(d)
-        h.addWidget(left)
+        self.audio_in.setCurrentIndex(1 if self.audio_in.count() > 1 else 0)
+        self.audio_in.currentTextChanged.connect(self._input_changed)
+        self.audio_out.currentTextChanged.connect(self._reset_audio)
+        self._input_changed(self.audio_in.currentText())
+        h.addWidget(scroll)
         self.tune_plot = make_plot("Listening position")
         self.tune_plot.addLegend(offset=(-10, 10), labelTextColor=T.TEXT)
         self.tune_table = QtWidgets.QTableWidget(0, 7)
@@ -581,7 +590,85 @@ class MainWindow(QtWidgets.QMainWindow):
         t = PRESET_TARGETS[self.target.currentData()]
         self.bass.setValue(t.bass_db); self.treble.setValue(t.treble_db_per_oct)
 
+    def _build_phone_box(self):
+        box = QtWidgets.QFrame()
+        g = QtWidgets.QGridLayout(box); g.setContentsMargins(0, 4, 0, 4); g.setHorizontalSpacing(10)
+        self.phone_qr = QrView(132)
+        self.phone_steps = QtWidgets.QLabel(
+            "1. Put the phone on the same Wi-Fi as this computer.\n"
+            "2. Scan this code with the phone's camera.\n"
+            "3. The phone warns that the connection isn't private. That's expected: "
+            "tap Show Details → visit this website (iPhone) or Advanced → Proceed (Android).\n"
+            "4. Tap Start microphone and allow the mic.")
+        self.phone_steps.setWordWrap(True); self.phone_steps.setObjectName("muted")
+        self.phone_steps.setStyleSheet("font-size:11px")
+        self.phone_url = QtWidgets.QLabel(); self.phone_url.setWordWrap(True)
+        self.phone_url.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.phone_url.setStyleSheet("font-size:11px")
+        self.phone_status = QtWidgets.QLabel("Waiting for the phone…"); self.phone_status.setWordWrap(True)
+        g.addWidget(self.phone_qr, 0, 0, QtCore.Qt.AlignTop); g.addWidget(self.phone_steps, 0, 1)
+        g.addWidget(self.phone_url, 1, 0, 1, 2); g.addWidget(self.phone_status, 2, 0, 1, 2)
+        box.setVisible(False)
+        self._phone_timer = QtCore.QTimer(self, interval=400, timeout=self._update_phone_status)
+        return box
+
+    def _phone_selected(self) -> bool:
+        return self.audio_in.currentData() == "phone"
+
+    def _start_phone_server(self) -> bool:
+        if self.phone_server is None:
+            try:
+                from ..phonemic import PhoneMicServer
+                self.phone_server = PhoneMicServer()
+            except Exception as exc:
+                self.phone_status.setText(f"Couldn't start the phone link: {exc}")
+                return False
+            self.log(f"Phone mic link ready at {self.phone_server.url}")
+        self.phone_qr.set_text(self.phone_server.url)
+        others = self.phone_server.urls()[1:]
+        extra = ("\nOther addresses: " + ", ".join(u.split("/?")[0] for u in others)) if others else ""
+        self.phone_url.setText(f"Or type: {self.phone_server.url}{extra}")
+        self._phone_timer.start()
+        return True
+
+    def _update_phone_status(self):
+        srv = self.phone_server
+        if not srv:
+            return
+        if srv.connected:
+            lvl = srv.level_db
+            self.phone_status.setText(f"<span style='color:{T.GOOD}'>●</span> {srv.device_name or 'Phone'} connected, "
+                                      f"{srv.rate} Hz, level {lvl:.0f} dB")
+        elif srv.rate:
+            self.phone_status.setText(f"<span style='color:{T.BAD}'>●</span> The phone stopped sending. "
+                                      "Keep its page open with the screen on.")
+        else:
+            self.phone_status.setText("Waiting for the phone… (On Windows, allow DSP Tuner through the firewall "
+                                      "on private networks if asked.)")
+
+    def _reset_audio(self, *_):
+        if self.audio is not None:
+            try:
+                self.audio.close()
+            except Exception:
+                pass
+            self.audio = None
+
     def _input_changed(self, text):
+        self._reset_audio()
+        phone = self._phone_selected()
+        self.phone_box.setVisible(phone)
+        self.mic_ch.setEnabled(not phone)
+        if phone:
+            self.wireless.setChecked(True)
+            self.wireless.setEnabled(False)
+            self._start_phone_server()
+            self.tune_info.setText("Phone mic: expect about ±2 dB from 60 Hz to 10 kHz. Deep bass and the top octave "
+                                   "are less reliable, so the EQ leaves them alone unless you load a calibration file. "
+                                   "iPhone: set Mic Mode to Standard in Control Center.")
+            return
+        self.wireless.setEnabled(True)
+        self._phone_timer.stop()
         if any(h in text.lower() for h in WIRELESS_HINTS):
             self.wireless.setChecked(True)
             self.tune_info.setText("iPhone mic: in Control Center set Mic Mode to Standard or Wide Spectrum, not Voice "
@@ -605,9 +692,15 @@ class MainWindow(QtWidgets.QMainWindow):
                 return self.car.measure(self.device.state, ch)
             return sim_measure
         if self.audio is None:
-            dev_in = int(self.audio_in.currentText().split(":")[0])
             dev_out = int(self.audio_out.currentText().split(":")[0])
-            self.audio = AudioSession(dev_in, dev_out, mic_channel=self.mic_ch.value() - 1)
+            if self._phone_selected():
+                from ..phonemic import PhoneAudioSession
+                if not self._start_phone_server():
+                    raise RuntimeError(self.phone_status.text())
+                self.audio = PhoneAudioSession(self.phone_server, dev_out)
+            else:
+                dev_in = int(self.audio_in.currentText().split(":")[0])
+                self.audio = AudioSession(dev_in, dev_out, mic_channel=self.mic_ch.value() - 1)
         level = 10 ** (self.sweep_level.value() / 20)
         names = {i: c.name for i, c in enumerate(self.state.channels, start=1)}
 
@@ -687,6 +780,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def closeEvent(self, e):
         if self.device:
             self.device.close()
+        if self.phone_server:
+            self.phone_server.close()
         if self.audio:
             self.audio.close()
         super().closeEvent(e)

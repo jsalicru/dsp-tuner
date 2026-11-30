@@ -3,7 +3,7 @@ name = "dsptuner"
 version = "0.1.0"
 description = "Tuning app with automatic room correction for the JBL 8-channel car DSP"
 requires-python = ">=3.9"
-dependencies = ["numpy>=1.26", "scipy>=1.11", "pyserial>=3.5", "PySide6>=6.6", "pyqtgraph>=0.13", "sounddevice>=0.4.6", "colorama>=0.4"]
+dependencies = ["numpy>=1.26", "scipy>=1.11", "pyserial>=3.5", "PySide6>=6.6", "pyqtgraph>=0.13", "sounddevice>=0.4.6", "colorama>=0.4", "qrcode>=7.4", "cryptography>=41"]
 
 [project.scripts]
 dsptuner-cli = "dsptuner.cli:main"
@@ -13,3 +13,6 @@ dsptuner = "dsptuner.gui.app:main"
 
 [tool.setuptools]
 packages = ["dsptuner", "dsptuner.gui"]
+
+[tool.setuptools.package-data]
+"dsptuner.gui" = ["icon.png"]

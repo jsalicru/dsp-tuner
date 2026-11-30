@@ -1,0 +1,17 @@
+## DSP Tuner (latest build)
+
+**Install**
+- **Mac:** open `DSP-Tuner-Mac.dmg` and drag DSP Tuner into Applications. The first time, right-click it and choose **Open** (the app isn't signed with an Apple developer ID).
+- **Windows:** run `DSP-Tuner-Setup.exe`. If SmartScreen appears, click **More info → Run anyway**. Install the CH340 USB driver (`usb drive.EXE` from the DSP's software) once.
+
+**What's in this build**
+- Full control of the JBL 8-channel DSP: levels, mute, phase, delay, crossovers, 31-band EQ per output, input mixer, presets.
+- Finds the DSP by its USB ID, so **no airplane mode** is needed.
+- **Auto-tune:** time alignment, levels, polarity, crossovers and EQ from sweep measurements, with a before/after preview. Nothing changes until you press Apply.
+- **Phone as the mic over Wi-Fi (iPhone or Android, on Mac and Windows):** pick "Phone over Wi-Fi" in the Auto-tune tab and scan the QR code.
+- iPhone as a Continuity mic on the Mac, or a USB measurement mic with its calibration file.
+- Simulator to try everything without the DSP, and a USB log for troubleshooting.
+
+**Not yet confirmed on hardware:** the protocol was decoded from the vendor software. Run a first connect with the real DSP and save the USB log (Log tab) if anything doesn't respond.
+
+See the [README](https://github.com/jsalicru/dsp-tuner#readme) for full instructions.

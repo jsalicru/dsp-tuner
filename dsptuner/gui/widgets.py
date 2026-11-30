@@ -214,3 +214,35 @@ class ChannelTile(QtWidgets.QFrame):
         border = T.ACCENT if selected else T.BORDER
         self.setStyleSheet(f"QFrame#panel {{ border: 1px solid {border}; }}")
         self.setEnabled(c.role != "unused")
+
+
+# ------------------------------------------------------------------ QR code
+class QrView(QtWidgets.QWidget):
+    """Draws a QR code for a URL (no image libraries needed)."""
+
+    def __init__(self, size: int = 150):
+        super().__init__()
+        self.setFixedSize(size, size)
+        self._matrix = []
+
+    def set_text(self, text: str):
+        import qrcode
+        q = qrcode.QRCode(border=2, error_correction=qrcode.constants.ERROR_CORRECT_M)
+        q.add_data(text)
+        q.make(fit=True)
+        self._matrix = q.get_matrix()
+        self.update()
+
+    def paintEvent(self, _):
+        p = QtGui.QPainter(self)
+        p.fillRect(self.rect(), QtGui.QColor("white"))
+        n = len(self._matrix)
+        if n:
+            cell = self.width() / n
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(QtGui.QColor("black"))
+            for y, row in enumerate(self._matrix):
+                for x, on in enumerate(row):
+                    if on:
+                        p.drawRect(QtCore.QRectF(x * cell, y * cell, cell + 0.5, cell + 0.5))
+        p.end()

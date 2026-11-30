@@ -1,0 +1,701 @@
+"""Desktop app (PySide6). Run with:  python -m dsptuner"""
+from __future__ import annotations
+
+import os
+import sys
+import time
+import traceback
+from typing import List, Optional
+
+import numpy as np
+import pyqtgraph as pg
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from .. import protocol as P
+from ..autoeq import PRESET_TARGETS, FitOptions, TargetCurve
+from ..autotune import AutoTuner, TuneResult
+from ..device import ROLES, DspDevice, DspState, EqBand
+from ..dspmath import channel_response, db, fractional_octave_smooth, log_freqs
+from ..measure import AudioSession, MicCalibration, list_audio_devices
+from ..simulator import SimulatedDsp, VirtualCar
+from ..transport import Link, SerialTransport, TrafficLog, list_ports
+from . import theme as T
+from .widgets import CarView, ChannelTile, EqStrip
+
+SIM_LABEL = "Simulator (virtual car, no hardware)"
+APP_NAME = "DSP Tuner"
+WIRELESS_HINTS = ("iphone", "ipad", "airpods", "continuity")
+
+T.setup_pyqtgraph()
+
+
+def make_plot(title: str = "") -> pg.PlotWidget:
+    w = pg.PlotWidget()
+    if title:
+        w.setTitle(title, color=T.MUTED, size="10pt")
+    w.setLogMode(x=True, y=False)
+    w.setXRange(np.log10(20), np.log10(20000), padding=0)
+    w.showGrid(x=True, y=True, alpha=0.15)
+    ticks = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]
+    w.getAxis("bottom").setTicks([[(np.log10(t), f"{t // 1000}k" if t >= 1000 else str(t)) for t in ticks], []])
+    w.getAxis("left").setWidth(38)
+    w.setMenuEnabled(False)
+    w.setMouseEnabled(x=False, y=False)
+    w.hideButtons()
+    return w
+
+
+def panel(*widgets, title: str = "", margins=12, stretch: bool = False) -> QtWidgets.QFrame:
+    f = QtWidgets.QFrame(); f.setObjectName("panel")
+    v = QtWidgets.QVBoxLayout(f); v.setContentsMargins(margins, margins, margins, margins); v.setSpacing(8)
+    if title:
+        lab = QtWidgets.QLabel(title.upper()); lab.setObjectName("section"); v.addWidget(lab)
+    for w in widgets:
+        if isinstance(w, QtWidgets.QLayout):
+            v.addLayout(w)
+        else:
+            v.addWidget(w)
+    if stretch:
+        v.addStretch(1)
+    return f
+
+
+class Bridge(QtCore.QObject):
+    frame = QtCore.Signal(object)
+
+
+class TuneWorker(QtCore.QThread):
+    done = QtCore.Signal(object)
+    failed = QtCore.Signal(str)
+    progress = QtCore.Signal(str)
+
+    def __init__(self, tuner: AutoTuner, use_xo: bool):
+        super().__init__()
+        self.tuner, self.use_xo = tuner, use_xo
+        tuner.progress = self.progress.emit
+
+    def run(self):
+        try:
+            self.done.emit(self.tuner.run(self.use_xo))
+        except Exception as exc:  # pragma: no cover - shown to user
+            self.failed.emit(f"{exc}\n\n{traceback.format_exc()}")
+
+
+class MainWindow(QtWidgets.QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_NAME)
+        self.resize(1360, 860)
+        self.device: Optional[DspDevice] = None
+        self.sim: Optional[SimulatedDsp] = None
+        self.car = VirtualCar()
+        self.offline_state = DspState()
+        self.result: Optional[TuneResult] = None
+        self.audio: Optional[AudioSession] = None
+        self.mic_cal: Optional[MicCalibration] = None
+        self.cur_ch = 1
+        self.freqs = log_freqs()
+        self.bridge = Bridge()
+        self.bridge.frame.connect(self._on_frame)
+        self._refresh_timer = QtCore.QTimer(self, singleShot=True, interval=120, timeout=self.refresh_all)
+        self._build()
+        self.refresh_ports()
+        self.select_channel(1)
+
+    # ------------------------------------------------ helpers
+    @property
+    def state(self) -> DspState:
+        return self.device.state if self.device else self.offline_state
+
+    @property
+    def ch(self):
+        return self.state.channels[self.cur_ch - 1]
+
+    def log(self, text: str):
+        self.status.showMessage(text, 8000)
+        self.log_view.appendPlainText(f"{time.strftime('%H:%M:%S')}  {text}")
+
+    # ------------------------------------------------ layout
+    def _build(self):
+        root = QtWidgets.QWidget(); root.setObjectName("root"); self.setCentralWidget(root)
+        v = QtWidgets.QVBoxLayout(root); v.setContentsMargins(16, 10, 16, 10); v.setSpacing(10)
+        v.addLayout(self._build_header())
+        self.pages = QtWidgets.QStackedWidget()
+        self.pages.addWidget(self._build_tune_page())
+        self.pages.addWidget(self._build_mixer_page())
+        self.pages.addWidget(self._build_autotune_page())
+        self.pages.addWidget(self._build_log_page())
+        v.addWidget(self.pages, 1)
+        self.status = self.statusBar()
+        m = self.menuBar().addMenu("File")
+        m.addAction("Open preset…", self.load_preset, QtGui.QKeySequence.Open)
+        m.addAction("Save preset…", self.save_preset, QtGui.QKeySequence.Save)
+        m.addSeparator()
+        m.addAction("Send everything to DSP", self.push_all)
+        m.addAction("Read everything from DSP", lambda: self.device and self.device.refresh())
+
+    def _build_header(self):
+        h = QtWidgets.QHBoxLayout(); h.setSpacing(6)
+        title = QtWidgets.QLabel("DSP <span style='color:%s'>Tuner</span>" % T.ACCENT); title.setObjectName("title")
+        h.addWidget(title); h.addSpacing(18)
+        self.nav = QtWidgets.QButtonGroup(self); self.nav.setExclusive(True)
+        for i, name in enumerate(("Tune", "Mixer", "Auto-tune", "Log")):
+            b = QtWidgets.QPushButton(name); b.setObjectName("nav"); b.setCheckable(True)
+            b.clicked.connect(lambda _=False, i=i: self.show_page(i))
+            self.nav.addButton(b, i); h.addWidget(b)
+        self.nav.button(0).setChecked(True)
+        h.addStretch(1)
+        self.port_box = QtWidgets.QComboBox(); self.port_box.setMinimumWidth(300)
+        self.btn_rescan = QtWidgets.QPushButton("↻"); self.btn_rescan.setToolTip("Look for the DSP again")
+        self.btn_connect = QtWidgets.QPushButton("Connect"); self.btn_connect.setObjectName("primary")
+        self.conn_dot = QtWidgets.QLabel("●"); self.conn_dot.setStyleSheet(f"color:{T.BAD}; font-size:16px")
+        self.conn_label = QtWidgets.QLabel("Offline"); self.conn_label.setObjectName("muted")
+        for w in (self.port_box, self.btn_rescan, self.btn_connect):
+            h.addWidget(w)
+        h.addSpacing(8); h.addWidget(self.conn_dot); h.addWidget(self.conn_label); h.addSpacing(18)
+        lab = QtWidgets.QLabel("MASTER"); lab.setObjectName("section"); h.addWidget(lab)
+        self.vol = QtWidgets.QSlider(QtCore.Qt.Horizontal); self.vol.setRange(-60, 0); self.vol.setFixedWidth(140)
+        self.vol_lab = QtWidgets.QLabel("0 dB"); self.vol_lab.setFixedWidth(46)
+        self.vol.valueChanged.connect(lambda x: self.vol_lab.setText(f"{x} dB"))
+        self.vol.sliderReleased.connect(self._master_changed)
+        h.addWidget(self.vol); h.addWidget(self.vol_lab)
+        self.btn_rescan.clicked.connect(self.refresh_ports)
+        self.btn_connect.clicked.connect(self.toggle_connect)
+        return h
+
+    def show_page(self, i):
+        self.pages.setCurrentIndex(i)
+        self.nav.button(i).setChecked(True)
+
+    def _build_tune_page(self):
+        w = QtWidgets.QWidget()
+        g = QtWidgets.QGridLayout(w); g.setContentsMargins(0, 0, 0, 0); g.setSpacing(10)
+
+        # left: car
+        self.carview = CarView(); self.carview.selected.connect(self.select_channel)
+        hint = QtWidgets.QLabel("Click a speaker to edit it"); hint.setObjectName("muted"); hint.setAlignment(QtCore.Qt.AlignCenter)
+        g.addWidget(panel(self.carview, hint, title="Speakers"), 0, 0, 2, 1)
+
+        # centre: graph + EQ
+        self.eq_plot = make_plot()
+        self.eq_plot.setMinimumHeight(240)
+        self.graph_title = QtWidgets.QLabel(); self.graph_title.setObjectName("big")
+        self.eq_strip = EqStrip()
+        self.eq_strip.band_selected.connect(self._band_selected)
+        self.eq_strip.gain_changed.connect(lambda i, g_: self._set_band(i, gain=g_))
+        self.band_lab = QtWidgets.QLabel("Band 1"); self.band_lab.setStyleSheet("font-weight:700")
+        self.band_f = QtWidgets.QSpinBox(); self.band_f.setRange(20, 20000); self.band_f.setSuffix(" Hz")
+        self.band_g = QtWidgets.QDoubleSpinBox(); self.band_g.setRange(P.EQ_GAIN_MIN_DB, P.EQ_GAIN_MAX_DB); self.band_g.setSingleStep(0.5); self.band_g.setSuffix(" dB")
+        self.band_q = QtWidgets.QDoubleSpinBox(); self.band_q.setRange(P.EQ_Q_MIN, P.EQ_Q_MAX); self.band_q.setSingleStep(0.1); self.band_q.setDecimals(1)
+        self.band_f.editingFinished.connect(lambda: self._set_band(self.eq_strip.current, freq=self.band_f.value()))
+        self.band_g.editingFinished.connect(lambda: self._set_band(self.eq_strip.current, gain=self.band_g.value()))
+        self.band_q.editingFinished.connect(lambda: self._set_band(self.eq_strip.current, q=self.band_q.value()))
+        b_flat = QtWidgets.QPushButton("Flatten"); b_flat.clicked.connect(self.flatten_eq)
+        b_copy = QtWidgets.QPushButton("Copy to…"); b_copy.clicked.connect(self.copy_eq)
+        row = QtWidgets.QHBoxLayout()
+        for x in (self.band_lab, QtWidgets.QLabel("Freq"), self.band_f, QtWidgets.QLabel("Gain"), self.band_g,
+                  QtWidgets.QLabel("Q"), self.band_q):
+            row.addWidget(x)
+        row.addStretch(1); row.addWidget(b_flat); row.addWidget(b_copy)
+        g.addWidget(panel(self.graph_title, self.eq_plot), 0, 1)
+        g.addWidget(panel(self.eq_strip, row, title="31-band EQ"), 1, 1)
+
+        # right: selected channel
+        f = QtWidgets.QFormLayout(); f.setLabelAlignment(QtCore.Qt.AlignRight); f.setVerticalSpacing(8)
+        self.c_name = QtWidgets.QLineEdit()
+        self.c_role = QtWidgets.QComboBox(); self.c_role.addItems(ROLES)
+        self.c_level = QtWidgets.QDoubleSpinBox(); self.c_level.setRange(-40, 12); self.c_level.setSingleStep(0.5); self.c_level.setSuffix(" dB")
+        self.c_delay = QtWidgets.QDoubleSpinBox(); self.c_delay.setRange(0, P.DELAY_RAW_MAX * P.DELAY_S_PER_RAW * 1000)
+        self.c_delay.setDecimals(2); self.c_delay.setSingleStep(0.05); self.c_delay.setSuffix(" ms")
+        self.c_delay_cm = QtWidgets.QLabel(); self.c_delay_cm.setObjectName("muted")
+        self.c_hp = QtWidgets.QSpinBox(); self.c_hp.setRange(20, 20000); self.c_hp.setSuffix(" Hz")
+        self.c_hps = QtWidgets.QComboBox(); self.c_hps.addItems([f"{s} dB/oct" for s in P.SLOPES_DB_OCT])
+        self.c_lp = QtWidgets.QSpinBox(); self.c_lp.setRange(20, 20000); self.c_lp.setSuffix(" Hz")
+        self.c_lps = QtWidgets.QComboBox(); self.c_lps.addItems([f"{s} dB/oct" for s in P.SLOPES_DB_OCT])
+        self.c_mute = QtWidgets.QPushButton("Mute"); self.c_mute.setObjectName("toggle"); self.c_mute.setCheckable(True)
+        self.c_phase = QtWidgets.QPushButton("Invert Ø"); self.c_phase.setObjectName("toggle"); self.c_phase.setCheckable(True)
+        tog = QtWidgets.QHBoxLayout(); tog.addWidget(self.c_mute); tog.addWidget(self.c_phase)
+        f.addRow("Name", self.c_name); f.addRow("Speaker", self.c_role); f.addRow("Level", self.c_level)
+        f.addRow("", tog); f.addRow("Delay", self.c_delay); f.addRow("", self.c_delay_cm)
+        sec = QtWidgets.QLabel("CROSSOVER"); sec.setObjectName("section"); f.addRow(sec)
+        f.addRow("High-pass", self.c_hp); f.addRow("", self.c_hps); f.addRow("Low-pass", self.c_lp); f.addRow("", self.c_lps)
+        right = panel(f, title="Channel", stretch=True); right.setFixedWidth(270)
+        g.addWidget(right, 0, 2, 2, 1)
+        self.c_name.editingFinished.connect(lambda: self._edit("name", self.c_name.text()))
+        self.c_role.activated.connect(lambda _: self._edit("role", self.c_role.currentText()))
+        self.c_level.editingFinished.connect(lambda: self._edit("level", self.c_level.value()))
+        self.c_delay.editingFinished.connect(lambda: self._edit("delay", self.c_delay.value()))
+        self.c_hp.editingFinished.connect(lambda: self._edit("hp", self.c_hp.value()))
+        self.c_lp.editingFinished.connect(lambda: self._edit("lp", self.c_lp.value()))
+        self.c_hps.activated.connect(lambda i: self._edit("hps", P.SLOPES_DB_OCT[i]))
+        self.c_lps.activated.connect(lambda i: self._edit("lps", P.SLOPES_DB_OCT[i]))
+        self.c_mute.clicked.connect(lambda v_: self._edit("mute", v_))
+        self.c_phase.clicked.connect(lambda v_: self._edit("phase", v_))
+
+        # bottom: channel tiles
+        tiles = QtWidgets.QHBoxLayout(); tiles.setSpacing(8)
+        self.tiles: List[ChannelTile] = []
+        for i in range(1, P.NUM_OUTPUTS + 1):
+            t = ChannelTile(i)
+            t.clicked.connect(self.select_channel)
+            t.mute_toggled.connect(lambda ch, v_: self._edit("mute", v_, ch))
+            t.phase_toggled.connect(lambda ch, v_: self._edit("phase", v_, ch))
+            t.level_changed.connect(lambda ch, v_: self._edit("level", v_, ch))
+            self.tiles.append(t); tiles.addWidget(t)
+        g.addLayout(tiles, 2, 0, 1, 3)
+        g.setColumnStretch(1, 1); g.setRowStretch(0, 3); g.setRowStretch(1, 2)
+        return w
+
+    def _build_mixer_page(self):
+        lab = QtWidgets.QLabel("How much of each input feeds each output. Up to 100% in total per output.")
+        lab.setObjectName("muted")
+        self.mix = QtWidgets.QTableWidget(P.NUM_OUTPUTS, P.NUM_ANALOG_INPUTS)
+        self.mix.setHorizontalHeaderLabels([f"Input {i}" for i in range(1, 7)])
+        self.mix.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.mix.verticalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.mix.itemChanged.connect(self.on_mix_edit)
+        return panel(lab, self.mix, title="Input mixer")
+
+    def _build_autotune_page(self):
+        w = QtWidgets.QWidget(); h = QtWidgets.QHBoxLayout(w); h.setContentsMargins(0, 0, 0, 0); h.setSpacing(10)
+        f = QtWidgets.QFormLayout(); f.setLabelAlignment(QtCore.Qt.AlignRight); f.setVerticalSpacing(7)
+        self.audio_in = QtWidgets.QComboBox(); self.audio_out = QtWidgets.QComboBox()
+        self.mic_ch = QtWidgets.QSpinBox(); self.mic_ch.setRange(1, 8)
+        self.wireless = QtWidgets.QCheckBox("Wireless mic (iPhone, Bluetooth)")
+        self.wireless.setToolTip("Times every speaker against a reference speaker inside the same recording, "
+                                 "so changing wireless lag doesn't upset the time alignment.")
+        self.cal_btn = QtWidgets.QPushButton("Load mic calibration…"); self.cal_btn.clicked.connect(self.load_cal)
+        self.sweep_level = QtWidgets.QDoubleSpinBox(); self.sweep_level.setRange(-40, 0); self.sweep_level.setValue(-12); self.sweep_level.setSuffix(" dBFS")
+        self.target = QtWidgets.QComboBox()
+        for k, t in PRESET_TARGETS.items():
+            self.target.addItem(t.name, k)
+        self.target.setCurrentIndex(1)
+        self.bass = QtWidgets.QDoubleSpinBox(); self.bass.setRange(-6, 15); self.bass.setValue(7); self.bass.setSuffix(" dB")
+        self.treble = QtWidgets.QDoubleSpinBox(); self.treble.setRange(-3, 1); self.treble.setSingleStep(0.1); self.treble.setValue(-0.6); self.treble.setSuffix(" dB/oct")
+        self.target.currentIndexChanged.connect(self._target_changed)
+        self.max_boost = QtWidgets.QDoubleSpinBox(); self.max_boost.setRange(0, 10); self.max_boost.setValue(6); self.max_boost.setSuffix(" dB")
+        self.max_bands = QtWidgets.QSpinBox(); self.max_bands.setRange(1, 31); self.max_bands.setValue(16)
+        self.use_xo = QtWidgets.QCheckBox("Set crossovers from speaker roles"); self.use_xo.setChecked(True)
+        self.btn_tune = QtWidgets.QPushButton("Measure and auto-tune"); self.btn_tune.setObjectName("primary")
+        self.btn_apply = QtWidgets.QPushButton("Apply to DSP"); self.btn_apply.setEnabled(False)
+        self.btn_tune.clicked.connect(self.start_tune); self.btn_apply.clicked.connect(self.apply_tune)
+        for title, rows in (("Microphone", [("Input", self.audio_in), ("Channel", self.mic_ch), ("", self.wireless), ("", self.cal_btn)]),
+                            ("Playback", [("Output", self.audio_out), ("Sweep level", self.sweep_level)]),
+                            ("Sound", [("Style", self.target), ("Bass boost", self.bass), ("Treble tilt", self.treble)]),
+                            ("Limits", [("Max boost", self.max_boost), ("Bands / ch", self.max_bands), ("", self.use_xo)])):
+            s = QtWidgets.QLabel(title.upper()); s.setObjectName("section"); f.addRow(s)
+            for lab, wid in rows:
+                f.addRow(lab, wid)
+        f.addRow(self.btn_tune); f.addRow(self.btn_apply)
+        self.tune_info = QtWidgets.QLabel("Simulator mode measures a virtual car. With the real DSP, the mic goes where your head is.")
+        self.tune_info.setWordWrap(True); self.tune_info.setObjectName("muted")
+        f.addRow(self.tune_info)
+        left = panel(f, title="Auto-tune", stretch=True); left.setFixedWidth(380)
+        self.audio_in.currentTextChanged.connect(self._input_changed)
+        for d in list_audio_devices():
+            self.audio_in.addItem(d); self.audio_out.addItem(d)
+        h.addWidget(left)
+        self.tune_plot = make_plot("Listening position")
+        self.tune_plot.addLegend(offset=(-10, 10), labelTextColor=T.TEXT)
+        self.tune_table = QtWidgets.QTableWidget(0, 7)
+        self.tune_table.setHorizontalHeaderLabels(["Channel", "Delay", "Level", "Polarity", "Crossover", "EQ error", "Notes"])
+        self.tune_table.horizontalHeader().setStretchLastSection(True)
+        self.tune_table.verticalHeader().setVisible(False)
+        right = QtWidgets.QVBoxLayout(); right.setSpacing(10)
+        right.addWidget(panel(self.tune_plot), 3); right.addWidget(panel(self.tune_table, title="Plan"), 2)
+        h.addLayout(right, 1)
+        return w
+
+    def _build_log_page(self):
+        self.log_view = QtWidgets.QPlainTextEdit(readOnly=True)
+        self.traffic_view = QtWidgets.QPlainTextEdit(readOnly=True)
+        self.traffic_view.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        b = QtWidgets.QPushButton("Save USB traffic log…"); b.clicked.connect(self.save_traffic)
+        lab = QtWidgets.QLabel("Every message to and from the DSP. Share this if something on the real unit doesn't respond.")
+        lab.setObjectName("muted")
+        w = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(w); v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(panel(self.log_view, title="Events"), 1)
+        v.addWidget(panel(lab, self.traffic_view, b, title="USB traffic"), 2)
+        return w
+
+    # ------------------------------------------------ connection
+    def refresh_ports(self):
+        self.port_box.clear()
+        try:
+            ports = list_ports()
+        except Exception as exc:
+            ports = []
+            self.log(f"Could not list serial ports: {exc}")
+        for p in ports:
+            self.port_box.addItem(p.label(), p.device)
+        self.port_box.addItem(SIM_LABEL, "__sim__")
+        if not any(p.likely_dsp for p in ports):
+            self.port_box.setCurrentIndex(self.port_box.count() - 1)
+
+    def _set_conn(self, text, ok):
+        self.conn_label.setText(text)
+        self.conn_dot.setStyleSheet(f"color:{T.GOOD if ok else T.BAD}; font-size:16px")
+
+    def toggle_connect(self):
+        if self.device:
+            self.device.close(); self.device = None; self.sim = None
+            self._set_conn("Offline", False); self.btn_connect.setText("Connect")
+            self.log("Disconnected"); self.refresh_all()
+            return
+        target = self.port_box.currentData()
+        try:
+            if target == "__sim__":
+                self.sim = SimulatedDsp(DspState.from_json(self.offline_state.to_json()))
+                transport = self.sim
+            else:
+                transport = SerialTransport(target)
+            dev = DspDevice(Link(transport, traffic=TrafficLog()), on_change=self.bridge.frame.emit)
+            if self.sim:
+                dev.PACE_S = 0.0
+            self.log(f"Connecting to {self.port_box.currentText()} …")
+            QtWidgets.QApplication.processEvents()
+            if not dev.connect():
+                dev.close(); self.sim = None
+                self.log("The DSP did not answer. Check it is powered (ignition on) and the USB cable is in.")
+                QtWidgets.QMessageBox.warning(self, APP_NAME, "No answer from the DSP on that port.\n\n"
+                                              "Make sure the DSP is powered and the USB cable is connected, then press ↻.")
+                return
+        except Exception as exc:
+            self.sim = None
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f"Could not open the port:\n{exc}")
+            return
+        self.device = dev
+        self._set_conn("Simulator" if self.sim else "Connected", True)
+        self.btn_connect.setText("Disconnect")
+        self.log("Connected; reading settings from the DSP")
+        self._traffic_timer = QtCore.QTimer(self, interval=500, timeout=self._update_traffic); self._traffic_timer.start()
+        self.refresh_all()
+
+    def _update_traffic(self):
+        if self.device:
+            self.traffic_view.setPlainText("\n".join(self.device.link.traffic.lines[-400:]))
+            self.traffic_view.verticalScrollBar().setValue(self.traffic_view.verticalScrollBar().maximum())
+            if not self.device.link.alive:
+                self.log("Lost the USB connection to the DSP")
+                self.toggle_connect()
+
+    def _on_frame(self, _frame):
+        if not self._refresh_timer.isActive():
+            self._refresh_timer.start()
+
+    # ------------------------------------------------ refresh views
+    def select_channel(self, ch: int):
+        self.cur_ch = ch
+        self.refresh_all()
+
+    def refresh_all(self):
+        st = self.state
+        c = self.ch
+        self.carview.set_channels(st.channels, self.cur_ch)
+        for t, cc in zip(self.tiles, st.channels):
+            t.load(cc, t.ch == self.cur_ch)
+        if not self.vol.isSliderDown():
+            self.vol.blockSignals(True); self.vol.setValue(int(round(st.main_volume_db))); self.vol.blockSignals(False)
+            self.vol_lab.setText(f"{int(round(st.main_volume_db))} dB")
+        self.graph_title.setText(f"CH{self.cur_ch}  ·  {c.name}")
+        if not self.c_name.hasFocus():
+            self.c_name.setText(c.name)
+        self.c_role.setCurrentText(c.role)
+        for wid, val in ((self.c_level, c.level_db), (self.c_delay, c.delay_ms), (self.c_hp, c.hp_freq), (self.c_lp, c.lp_freq)):
+            if not wid.hasFocus():
+                wid.setValue(val)
+        self.c_delay_cm.setText(f"≈ {c.delay_cm:.0f} cm  ·  {c.delay_cm / 2.54:.1f} in")
+        self.c_hps.setCurrentIndex(P.SLOPES_DB_OCT.index(c.hp_slope) if c.hp_slope in P.SLOPES_DB_OCT else 1)
+        self.c_lps.setCurrentIndex(P.SLOPES_DB_OCT.index(c.lp_slope) if c.lp_slope in P.SLOPES_DB_OCT else 1)
+        self.c_mute.setChecked(c.muted); self.c_phase.setChecked(c.inverted)
+        self.eq_strip.load(c.eq)
+        self._band_selected(self.eq_strip.current, plot=False)
+        self.mix.blockSignals(True)
+        for o in range(P.NUM_OUTPUTS):
+            for i in range(P.NUM_ANALOG_INPUTS):
+                it = QtWidgets.QTableWidgetItem(str(st.analog_mix[o][i])); it.setTextAlignment(QtCore.Qt.AlignCenter)
+                self.mix.setItem(o, i, it)
+        self.mix.setVerticalHeaderLabels([f"CH{i}  {cc.name}" for i, cc in enumerate(st.channels, start=1)])
+        self.mix.blockSignals(False)
+        self.plot_eq()
+
+    def plot_eq(self):
+        c = self.ch
+        p = self.eq_plot; p.clear()
+        for i, other in enumerate(self.state.channels, start=1):
+            if i != self.cur_ch and other.role != "unused":
+                p.plot(self.freqs, db(channel_response(self.freqs, other, include_delay=False), -60),
+                       pen=pg.mkPen(T.BORDER, width=1))
+        if self.result and self.cur_ch in self.result.measurements:
+            m = self.result.measurements[self.cur_ch]
+            sm = fractional_octave_smooth(m.freqs, m.mag_db, 6)
+            sm = sm - np.median(sm[sm > sm.max() - 25])
+            p.plot(m.freqs, np.where(sm > -30, sm, np.nan), pen=pg.mkPen(T.MUTED, width=1, style=QtCore.Qt.DotLine),
+                   connect="finite")
+        h = channel_response(self.freqs, c, include_delay=False)
+        p.plot(self.freqs, db(h, -60), pen=pg.mkPen(T.ACCENT, width=2.5),
+               fillLevel=-60, brush=pg.mkBrush(255, 90, 31, 28))
+        cur = self.eq_strip.current
+        xs = [np.log10(b.freq) for b in c.eq]
+        ys = [b.gain_db for b in c.eq]
+        sc = pg.ScatterPlotItem(x=xs, y=ys, size=[11 if i == cur else 6 for i in range(len(xs))],
+                                brush=[pg.mkBrush(T.ACCENT if i == cur else T.TEXT) for i in range(len(xs))],
+                                pen=pg.mkPen(None))
+        sc.sigClicked.connect(lambda _it, pts, *_: len(pts) and self.eq_strip.select(int(pts[0].index())))
+        p.addItem(sc)
+        p.setYRange(-30, 15, padding=0)
+
+    def _band_selected(self, i, plot=True):
+        b = self.ch.eq[i]
+        self.band_lab.setText(f"Band {i + 1}")
+        for wid, val in ((self.band_f, int(b.freq)), (self.band_g, b.gain_db), (self.band_q, b.q)):
+            if not wid.hasFocus():
+                wid.setValue(val)
+        if plot:
+            self.plot_eq()
+
+    # ------------------------------------------------ edits
+    def _master_changed(self):
+        v = float(self.vol.value())
+        if self.device:
+            self.device.set_main_volume(v)
+        else:
+            self.offline_state.main_volume_db = v
+
+    def _edit(self, what, value, ch: Optional[int] = None):
+        ch = ch or self.cur_ch
+        c = self.state.channels[ch - 1]
+        d = self.device
+        if what == "name":
+            c.name = value
+        elif what == "role":
+            c.role = value
+        elif what == "level":
+            d.set_level(ch, value) if d else setattr(c, "level_db", value)
+        elif what == "mute":
+            d.set_mute(ch, value) if d else setattr(c, "muted", value)
+        elif what == "phase":
+            d.set_phase(ch, value) if d else setattr(c, "inverted", value)
+        elif what == "delay":
+            raw = P.delay_seconds_to_raw(value / 1000.0)
+            d.set_delay_raw(ch, raw) if d else setattr(c, "delay_raw", raw)
+        elif what in ("hp", "hps"):
+            if what == "hp":
+                c.hp_freq = int(value)
+            else:
+                c.hp_slope = int(value)
+            if d:
+                d.set_highpass(ch, c.hp_freq, c.hp_slope)
+        elif what in ("lp", "lps"):
+            if what == "lp":
+                c.lp_freq = int(value)
+            else:
+                c.lp_slope = int(value)
+            if d:
+                d.set_lowpass(ch, c.lp_freq, c.lp_slope)
+        self.refresh_all()
+
+    def _set_band(self, i, freq=None, gain=None, q=None):
+        b = self.ch.eq[i]
+        freq = P.eq_freq_clamp(b.freq if freq is None else freq)
+        gain = max(P.EQ_GAIN_MIN_DB, min(P.EQ_GAIN_MAX_DB, round(b.gain_db if gain is None else gain, 1)))
+        q = max(P.EQ_Q_MIN, min(P.EQ_Q_MAX, round(b.q if q is None else q, 1)))
+        if self.device:
+            self.device.set_eq_band(self.cur_ch, i + 1, freq, gain, q)
+        else:
+            b.freq, b.gain_db, b.q = float(freq), gain, q
+        self.refresh_all()
+
+    def flatten_eq(self):
+        bands = [EqBand(float(f)) for f in P.DEFAULT_EQ_FREQS]
+        if self.device:
+            self.device.set_eq(self.cur_ch, bands)
+        else:
+            self.ch.eq = bands
+        self.refresh_all()
+
+    def copy_eq(self):
+        src = self.cur_ch
+        items = [f"CH{i}  {c.name}" for i, c in enumerate(self.state.channels, start=1) if i != src]
+        item, ok = QtWidgets.QInputDialog.getItem(self, APP_NAME, "Copy this EQ to:", items, 0, False)
+        if not ok:
+            return
+        dst = int(item.split()[0][2:])
+        bands = [EqBand(b.freq, b.gain_db, b.q) for b in self.state.channels[src - 1].eq]
+        if self.device:
+            self.device.set_eq(dst, bands)
+        else:
+            self.state.channels[dst - 1].eq = bands
+        self.log(f"Copied EQ from CH{src} to CH{dst}")
+
+    def on_mix_edit(self, item):
+        o = item.row()
+        try:
+            vals = [int(float(self.mix.item(o, i).text())) for i in range(P.NUM_ANALOG_INPUTS)]
+        except (ValueError, AttributeError):
+            self.refresh_all(); return
+        vals = [max(0, min(100, x)) for x in vals]
+        if sum(vals) > 100:
+            QtWidgets.QMessageBox.information(self, APP_NAME, "The inputs feeding one output can add up to 100% at most.")
+            self.refresh_all(); return
+        if self.device:
+            self.device.set_mix(o + 1, vals)
+        else:
+            self.state.analog_mix[o] = vals
+
+    def push_all(self):
+        if self.device:
+            self.device.push_all(); self.log("Sent all settings to the DSP")
+
+    # ------------------------------------------------ presets
+    def save_preset(self):
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save preset", "my-tune.json", "Preset (*.json)")
+        if path:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(self.state.to_json())
+            self.log(f"Saved {os.path.basename(path)}")
+
+    def load_preset(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open preset", "", "Preset (*.json)")
+        if not path:
+            return
+        with open(path, encoding="utf-8") as fh:
+            st = DspState.from_json(fh.read())
+        if self.device:
+            self.device.state = st
+            self.device.push_all()
+        else:
+            self.offline_state = st
+        self.refresh_all(); self.log(f"Loaded {os.path.basename(path)}")
+
+    def save_traffic(self):
+        if not self.device:
+            return
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save USB log", "dsp-usb-log.txt", "Text (*.txt)")
+        if path:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(self.device.link.traffic.lines))
+
+    # ------------------------------------------------ auto-tune
+    def _target_changed(self):
+        t = PRESET_TARGETS[self.target.currentData()]
+        self.bass.setValue(t.bass_db); self.treble.setValue(t.treble_db_per_oct)
+
+    def _input_changed(self, text):
+        if any(h in text.lower() for h in WIRELESS_HINTS):
+            self.wireless.setChecked(True)
+            self.tune_info.setText("iPhone mic: in Control Center set Mic Mode to Standard or Wide Spectrum, not Voice "
+                                   "Isolation. Expect about ±2 dB from 60 Hz to 10 kHz. Deep bass and the top octave "
+                                   "are less reliable, so the EQ leaves them alone.")
+
+    def load_cal(self):
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Mic calibration file", "", "Calibration (*.txt *.cal *.frd);;All (*)")
+        if path:
+            try:
+                self.mic_cal = MicCalibration.load(path)
+                self.cal_btn.setText(f"Calibration: {os.path.basename(path)}")
+            except Exception as exc:
+                QtWidgets.QMessageBox.warning(self, APP_NAME, f"Could not read that file:\n{exc}")
+
+    def _measure_fn(self):
+        if self.sim:
+            def sim_measure(ch, switch=None):
+                if switch is not None:
+                    switch()
+                return self.car.measure(self.device.state, ch)
+            return sim_measure
+        if self.audio is None:
+            dev_in = int(self.audio_in.currentText().split(":")[0])
+            dev_out = int(self.audio_out.currentText().split(":")[0])
+            self.audio = AudioSession(dev_in, dev_out, mic_channel=self.mic_ch.value() - 1)
+        level = 10 ** (self.sweep_level.value() / 20)
+        names = {i: c.name for i, c in enumerate(self.state.channels, start=1)}
+
+        def measure(ch, switch=None):
+            if switch is not None:
+                return self.audio.measure_with_reference(switch, label=names[ch], mic_cal=self.mic_cal, level=level)
+            return self.audio.measure(label=names[ch], mic_cal=self.mic_cal, level=level)
+        return measure
+
+    def start_tune(self):
+        if not self.device:
+            QtWidgets.QMessageBox.information(self, APP_NAME, "Connect to the DSP (or the simulator) first.")
+            return
+        if not self.sim:
+            ok = QtWidgets.QMessageBox.question(
+                self, APP_NAME,
+                "A test sweep will play through each speaker in turn.\n\n"
+                "• Turn the head unit volume down low first\n"
+                "• Put the mic where your head is, pointing at the roof\n"
+                "• Engine off, doors closed, car quiet\n\n"
+                "Tweeters always get a 2 kHz high-pass before they are measured. Continue?")
+            if ok != QtWidgets.QMessageBox.Yes:
+                return
+        tgt = TargetCurve(self.target.currentText(), self.bass.value(), 90.0, self.treble.value())
+        opts = FitOptions(max_boost_db=self.max_boost.value(), max_bands=self.max_bands.value())
+        if self.wireless.isChecked() and not self.mic_cal:
+            opts.fmin, opts.fmax = 45.0, 12000.0          # phone mics are unreliable at the extremes
+        try:
+            tuner = AutoTuner(self.device, self._measure_fn(), tgt, opts)
+        except Exception as exc:
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f"Audio device problem:\n{exc}")
+            return
+        if self.wireless.isChecked():
+            refs = [i for i, c in enumerate(self.state.channels, start=1) if c.role in ("woofer", "midrange", "full")]
+            tuner.reference_ch = refs[0] if refs else 1
+        self.tuner = tuner
+        self.worker = TuneWorker(tuner, self.use_xo.isChecked())
+        self.worker.progress.connect(self.log)
+        self.worker.done.connect(self.show_result)
+        self.worker.failed.connect(self._tune_failed)
+        self.btn_tune.setEnabled(False); self.btn_apply.setEnabled(False)
+        self.worker.start()
+
+    def _tune_failed(self, msg):
+        self.btn_tune.setEnabled(True)
+        QtWidgets.QMessageBox.critical(self, APP_NAME, msg)
+
+    def show_result(self, res: TuneResult):
+        self.result = res
+        self.btn_tune.setEnabled(True); self.btn_apply.setEnabled(True)
+        p = self.tune_plot; p.clear()
+        p.plot(res.freqs, res.target_db, pen=pg.mkPen(T.GOOD, width=2, style=QtCore.Qt.DashLine), name="Target")
+        p.plot(res.freqs, res.before_db, pen=pg.mkPen(T.MUTED, width=1.5), name="Before")
+        p.plot(res.freqs, res.after_db, pen=pg.mkPen(T.ACCENT, width=3), name="After (predicted)")
+        mid = float(np.median(res.after_db)); p.setYRange(mid - 25, mid + 20)
+        t = self.tune_table; t.setRowCount(len(res.reports))
+        for r, rep in enumerate(res.reports):
+            hp, hps, lp, lps = rep.crossover
+            xo = f"HP {hp} Hz / {hps}" + ("" if lp >= 20000 else f", LP {lp} Hz / {lps}")
+            vals = [f"CH{rep.ch} {rep.name}", f"{rep.delay_ms:.2f} ms", f"{rep.level_trim_db:+.1f} dB",
+                    "inverted" if rep.inverted else "normal", xo,
+                    f"{rep.eq_rms_before:.1f} → {rep.eq_rms_after:.1f} dB ({rep.bands_used} bands)", "; ".join(rep.notes)]
+            for c, v in enumerate(vals):
+                t.setItem(r, c, QtWidgets.QTableWidgetItem(v))
+        t.resizeColumnsToContents()
+        self.log("Auto-tune finished. Review the plan, then press Apply to DSP.")
+        self.refresh_all()
+
+    def apply_tune(self):
+        if not (self.result and self.device):
+            return
+        self.tuner.apply(self.result)
+        self.log("Applied the auto-tune to the DSP")
+        self.btn_apply.setEnabled(False)
+        self.refresh_all()
+
+    def closeEvent(self, e):
+        if self.device:
+            self.device.close()
+        if self.audio:
+            self.audio.close()
+        super().closeEvent(e)
+
+
+def main(argv=None):
+    app = QtWidgets.QApplication(argv or sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setStyle("Fusion")
+    app.setStyleSheet(T.QSS)
+    w = MainWindow(); w.show()
+    return app.exec()

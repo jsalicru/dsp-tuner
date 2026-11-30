@@ -1,0 +1,25 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: sudo apt-get update && sudo apt-get install -y libegl1 libportaudio2
+      - run: pip install -r requirements.txt pytest
+      - run: pytest -q
+  app:
+    needs: test
+    strategy:
+      matrix: {os: [macos-14, windows-latest]}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt pyinstaller
+      - run: pyinstaller --noconfirm --windowed --name "DSP Tuner" packaging/launcher.py
+      - uses: actions/upload-artifact@v4
+        with: {name: "DSP-Tuner-${{ matrix.os }}", path: dist/}

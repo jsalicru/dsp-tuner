@@ -1,0 +1,216 @@
+"""Custom widgets: car diagram, 31-band EQ strip, channel tiles."""
+from __future__ import annotations
+
+from typing import List, Optional
+
+from PySide6 import QtCore, QtGui, QtWidgets
+
+from .. import protocol as P
+from ..autotune import side_of
+from . import theme as T
+
+
+def _short_freq(f: float) -> str:
+    if f >= 1000:
+        return f"{round(f / 100) / 10:g}k"
+    return f"{f:.0f}"
+
+
+# ------------------------------------------------------------------ car
+class CarView(QtWidgets.QWidget):
+    """Top-down cabin sketch with a dot for each output. Click a dot to select it."""
+    selected = QtCore.Signal(int)
+
+    # (x, y) as fractions of the car body, by role and side
+    POS = {
+        ("tweeter", "L"): (0.16, 0.30), ("tweeter", "R"): (0.84, 0.30),
+        ("midrange", "L"): (0.10, 0.42), ("midrange", "R"): (0.90, 0.42),
+        ("woofer", "L"): (0.10, 0.52), ("woofer", "R"): (0.90, 0.52),
+        ("full", "L"): (0.10, 0.70), ("full", "R"): (0.90, 0.70),
+        ("sub", "L"): (0.36, 0.90), ("sub", "R"): (0.64, 0.90), ("sub", "C"): (0.50, 0.90),
+    }
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(200, 360)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+        self.channels = []
+        self.current = 1
+        self._hits = {}
+
+    def set_channels(self, channels, current: int):
+        self.channels, self.current = channels, current
+        self.update()
+
+    def sizeHint(self):
+        return QtCore.QSize(230, 420)
+
+    def _layout(self):
+        """Dot positions, spreading out channels that share a spot."""
+        used = {}
+        out = {}
+        for i, c in enumerate(self.channels, start=1):
+            if c.role == "unused":
+                continue
+            side = side_of(c.name)
+            if c.role == "sub":
+                n = used.get("sub", 0); used["sub"] = n + 1
+                out[i] = (0.38 + 0.24 * (n % 2), 0.91 - 0.06 * (n // 2))
+                continue
+            key = (c.role, side if side != "C" or c.role == "sub" else "L")
+            if key not in self.POS:
+                key = ("full", "L" if i % 2 else "R")
+            x, y = self.POS[key]
+            n = used.get(key, 0)
+            used[key] = n + 1
+            out[i] = (x + (0.07 if x < 0.5 else -0.07) * n, y + 0.05 * n)
+        return out
+
+    def paintEvent(self, _):
+        p = QtGui.QPainter(self)
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        bw = min(w * 0.78, h * 0.46)
+        bh = bw * 2.05
+        x0, y0 = (w - bw) / 2, (h - bh) / 2
+        body = QtCore.QRectF(x0, y0, bw, bh)
+        # body
+        p.setPen(QtGui.QPen(QtGui.QColor(T.BORDER), 2))
+        p.setBrush(QtGui.QColor(T.PANEL_2))
+        p.drawRoundedRect(body, bw * 0.32, bw * 0.32)
+        # windscreen and rear window
+        p.setBrush(QtGui.QColor(T.BG))
+        p.setPen(QtCore.Qt.NoPen)
+        p.drawRoundedRect(QtCore.QRectF(x0 + bw * 0.14, y0 + bh * 0.17, bw * 0.72, bh * 0.10), 8, 8)
+        p.drawRoundedRect(QtCore.QRectF(x0 + bw * 0.18, y0 + bh * 0.78, bw * 0.64, bh * 0.07), 8, 8)
+        # seats
+        p.setBrush(QtGui.QColor(T.BORDER))
+        for sx in (0.22, 0.56):
+            p.drawRoundedRect(QtCore.QRectF(x0 + bw * sx, y0 + bh * 0.34, bw * 0.22, bh * 0.13), 6, 6)
+        p.drawRoundedRect(QtCore.QRectF(x0 + bw * 0.22, y0 + bh * 0.56, bw * 0.56, bh * 0.12), 6, 6)
+        # listener
+        p.setBrush(QtGui.QColor(T.MUTED))
+        p.drawEllipse(QtCore.QPointF(x0 + bw * 0.33, y0 + bh * 0.39), bw * 0.045, bw * 0.045)
+        # speakers
+        self._hits = {}
+        font = p.font(); font.setPointSizeF(8.5); font.setBold(True); p.setFont(font)
+        for ch, (fx, fy) in self._layout().items():
+            c = self.channels[ch - 1]
+            cx, cy = x0 + bw * fx, y0 + bh * fy
+            r = bw * (0.085 if c.role == "sub" else 0.065)
+            sel = ch == self.current
+            col = QtGui.QColor(T.MUTED if c.muted else (T.ACCENT if sel else T.TEXT))
+            if sel:
+                p.setPen(QtCore.Qt.NoPen)
+                p.setBrush(QtGui.QColor(T.ACCENT_SOFT.replace("#", "#")))
+                p.drawEllipse(QtCore.QPointF(cx, cy), r * 1.9, r * 1.9)
+            p.setPen(QtGui.QPen(col, 2))
+            p.setBrush(QtGui.QColor(T.BG))
+            p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
+            p.setPen(col)
+            p.drawText(QtCore.QRectF(cx - r, cy - r, 2 * r, 2 * r), QtCore.Qt.AlignCenter, str(ch))
+            if c.inverted:
+                p.drawText(QtCore.QRectF(cx + r * 0.6, cy - r * 1.9, r * 2, r * 1.2), QtCore.Qt.AlignLeft, "Ø")
+            self._hits[ch] = (cx, cy, r * 1.6)
+        p.end()
+
+    def mousePressEvent(self, e):
+        pos = e.position()
+        for ch, (cx, cy, r) in self._hits.items():
+            if (pos.x() - cx) ** 2 + (pos.y() - cy) ** 2 <= r * r:
+                self.selected.emit(ch)
+                return
+
+
+# ------------------------------------------------------------------ EQ strip
+class EqStrip(QtWidgets.QWidget):
+    """31 vertical gain sliders. Clicking one selects that band for editing."""
+    band_selected = QtCore.Signal(int)
+    gain_changed = QtCore.Signal(int, float)
+
+    def __init__(self):
+        super().__init__()
+        lay = QtWidgets.QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        self.sliders: List[QtWidgets.QSlider] = []
+        self.labels: List[QtWidgets.QLabel] = []
+        self.current = 0
+        for i in range(P.NUM_EQ_BANDS):
+            col = QtWidgets.QVBoxLayout(); col.setSpacing(2)
+            s = QtWidgets.QSlider(QtCore.Qt.Vertical)
+            s.setRange(int(P.EQ_GAIN_MIN_DB * 10), int(P.EQ_GAIN_MAX_DB * 10))
+            s.setMinimumHeight(110)
+            s.setPageStep(10)
+            s.sliderPressed.connect(lambda i=i: self.select(i))
+            s.sliderReleased.connect(lambda i=i: self.gain_changed.emit(i, self.sliders[i].value() / 10))
+            s.valueChanged.connect(lambda v, i=i: self._tip(i, v))
+            lab = QtWidgets.QLabel(); lab.setAlignment(QtCore.Qt.AlignCenter); lab.setObjectName("muted")
+            lab.setStyleSheet("font-size:9px")
+            col.addWidget(s, 1, QtCore.Qt.AlignHCenter); col.addWidget(lab)
+            lay.addLayout(col)
+            self.sliders.append(s); self.labels.append(lab)
+
+    def _tip(self, i, v):
+        self.sliders[i].setToolTip(f"{v / 10:+.1f} dB")
+
+    def select(self, i: int):
+        self.current = i
+        for j, lab in enumerate(self.labels):
+            lab.setStyleSheet(f"font-size:9px; color:{T.ACCENT if j == i else T.MUTED}; font-weight:{700 if j == i else 400}")
+        self.band_selected.emit(i)
+
+    def load(self, bands):
+        for i, b in enumerate(bands):
+            s = self.sliders[i]
+            if not s.isSliderDown():
+                s.blockSignals(True); s.setValue(int(round(b.gain_db * 10))); s.blockSignals(False)
+            self.labels[i].setText(_short_freq(b.freq))
+
+
+# ------------------------------------------------------------------ channel tile
+class ChannelTile(QtWidgets.QFrame):
+    clicked = QtCore.Signal(int)
+    mute_toggled = QtCore.Signal(int, bool)
+    phase_toggled = QtCore.Signal(int, bool)
+    level_changed = QtCore.Signal(int, float)
+
+    def __init__(self, ch: int):
+        super().__init__()
+        self.ch = ch
+        self.setObjectName("panel")
+        self.setMinimumWidth(120)
+        v = QtWidgets.QVBoxLayout(self); v.setContentsMargins(10, 8, 10, 8); v.setSpacing(4)
+        top = QtWidgets.QHBoxLayout()
+        self.num = QtWidgets.QLabel(f"CH{ch}"); self.num.setStyleSheet("font-weight:800")
+        self.delay = QtWidgets.QLabel(); self.delay.setObjectName("muted"); self.delay.setStyleSheet("font-size:11px")
+        top.addWidget(self.num); top.addStretch(1); top.addWidget(self.delay)
+        self.name = QtWidgets.QLabel(); self.name.setObjectName("muted"); self.name.setStyleSheet("font-size:11px")
+        self.level = QtWidgets.QSlider(QtCore.Qt.Horizontal); self.level.setRange(-400, 120)
+        self.level_lab = QtWidgets.QLabel(); self.level_lab.setStyleSheet("font-size:11px")
+        self.level.sliderReleased.connect(lambda: self.level_changed.emit(self.ch, self.level.value() / 10))
+        self.level.valueChanged.connect(lambda v: self.level_lab.setText(f"{v / 10:+.1f} dB"))
+        btns = QtWidgets.QHBoxLayout()
+        self.mute = QtWidgets.QPushButton("M"); self.mute.setObjectName("toggle"); self.mute.setCheckable(True)
+        self.mute.setToolTip("Mute")
+        self.phase = QtWidgets.QPushButton("Ø"); self.phase.setObjectName("toggle"); self.phase.setCheckable(True)
+        self.phase.setToolTip("Invert polarity (180°)")
+        self.mute.clicked.connect(lambda v: self.mute_toggled.emit(self.ch, v))
+        self.phase.clicked.connect(lambda v: self.phase_toggled.emit(self.ch, v))
+        btns.addWidget(self.mute); btns.addWidget(self.phase); btns.addStretch(1); btns.addWidget(self.level_lab)
+        v.addLayout(top); v.addWidget(self.name); v.addWidget(self.level); v.addLayout(btns)
+
+    def mousePressEvent(self, e):
+        self.clicked.emit(self.ch)
+        super().mousePressEvent(e)
+
+    def load(self, c, selected: bool):
+        self.name.setText(c.name)
+        self.delay.setText(f"{c.delay_ms:.2f} ms")
+        if not self.level.isSliderDown():
+            self.level.blockSignals(True); self.level.setValue(int(round(c.level_db * 10))); self.level.blockSignals(False)
+        self.level_lab.setText(f"{c.level_db:+.1f} dB")
+        self.mute.setChecked(c.muted); self.phase.setChecked(c.inverted)
+        border = T.ACCENT if selected else T.BORDER
+        self.setStyleSheet(f"QFrame#panel {{ border: 1px solid {border}; }}")
+        self.setEnabled(c.role != "unused")

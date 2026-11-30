@@ -696,6 +696,9 @@ def main(argv=None):
     app = QtWidgets.QApplication(argv or sys.argv)
     app.setApplicationName(APP_NAME)
     app.setStyle("Fusion")
+    icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon.png")
+    if os.path.exists(icon):
+        app.setWindowIcon(QtGui.QIcon(icon))
     app.setStyleSheet(T.QSS)
     w = MainWindow(); w.show()
     selftest = os.environ.get("DSPTUNER_SELFTEST")

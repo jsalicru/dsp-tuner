@@ -1,5 +1,7 @@
 name: build
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -19,23 +21,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
-      - run: pip install -r requirements.txt pyinstaller
+      - run: pip install -r requirements.txt pyinstaller pillow
       - name: Build
         shell: bash
-        run: >
-          pyinstaller --noconfirm --windowed --name "DSP Tuner" --paths .
-          --collect-submodules dsptuner
-          --osx-bundle-identifier com.dsptuner.app
-          --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets
-          --exclude-module PySide6.QtWebEngineQuick --exclude-module PySide6.QtQuick
-          --exclude-module PySide6.QtQml --exclude-module PySide6.Qt3DCore
-          --exclude-module PySide6.QtPdf --exclude-module PySide6.QtMultimedia
-          packaging/launcher.py
-      - name: Check bundle has the app and Qt
-        shell: bash
         run: |
-          find dist -iname "*QtWidgets*" | head -3 | grep . 
-          find dist -path "*dsptuner*" | head -3 | grep . || grep -c dsptuner "build/DSP Tuner/xref-DSP Tuner.html"
+          if [ "$RUNNER_OS" = macOS ]; then icon=packaging/icon.png; else icon=packaging/icon.ico; fi
+          pyinstaller --noconfirm --windowed --name "DSP Tuner" --paths . \
+            --collect-submodules dsptuner --add-data "dsptuner/gui/icon.png:dsptuner/gui" \
+            --icon "$icon" --osx-bundle-identifier com.dsptuner.app \
+            --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets \
+            --exclude-module PySide6.QtWebEngineQuick --exclude-module PySide6.QtQuick \
+            --exclude-module PySide6.QtQml --exclude-module PySide6.Qt3DCore \
+            --exclude-module PySide6.QtPdf --exclude-module PySide6.QtMultimedia \
+            packaging/launcher.py
       - name: Launch the built app
         shell: bash
         env: {QT_QPA_PLATFORM: offscreen, DSPTUNER_SELFTEST: "${{ runner.temp }}/selftest.txt"}
@@ -44,15 +42,39 @@ jobs:
           "$exe" &
           for i in $(seq 1 60); do [ -f "$DSPTUNER_SELFTEST" ] && break; sleep 2; done
           cat "$DSPTUNER_SELFTEST"
-      - name: Package (Mac)
+      - name: Mac installer (.dmg)
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent "dist/DSP Tuner.app" "DSP-Tuner-Mac.zip"
-      - name: Package (Windows)
+        run: |
+          mkdir -p dmg installers
+          cp -R "dist/DSP Tuner.app" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "DSP Tuner" -srcfolder dmg -ov -format UDZO "installers/DSP-Tuner-Mac.dmg"
+      - name: Windows installer (setup.exe)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path "dist/DSP Tuner" -DestinationPath "DSP-Tuner-Windows.zip"
+        run: |
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc packaging\windows_installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem installers
       - uses: actions/upload-artifact@v4
         with:
           name: DSP-Tuner-${{ runner.os }}
-          path: DSP-Tuner-*.zip
+          path: installers/*
           compression-level: 0
+  release:
+    needs: app
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {path: out, merge-multiple: true}
+      - name: Publish "Latest build" release
+        env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}"}
+        run: |
+          ls -la out
+          gh release delete latest --cleanup-tag -y || true
+          gh release create latest out/* --target "${{ github.sha }}" --title "DSP Tuner (latest build)" \
+            --notes "Mac: open DSP-Tuner-Mac.dmg and drag DSP Tuner into Applications. Windows: run DSP-Tuner-Setup.exe. Built from ${{ github.sha }}."

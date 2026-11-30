@@ -13,7 +13,7 @@ jobs:
   app:
     needs: test
     strategy:
-      matrix: {os: [macos-14, windows-latest]}
+      matrix: {os: [macos-latest, windows-latest]}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

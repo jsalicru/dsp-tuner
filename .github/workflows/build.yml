@@ -45,10 +45,26 @@ jobs:
       - name: Mac installer (.dmg)
         if: runner.os == 'macOS'
         run: |
-          mkdir -p dmg installers
-          cp -R "dist/DSP Tuner.app" dmg/
-          ln -s /Applications dmg/Applications
-          hdiutil create -volname "DSP Tuner" -srcfolder dmg -ov -format UDZO "installers/DSP-Tuner-Mac.dmg"
+          mkdir -p installers
+          tiffutil -cathidpicheck packaging/dmg-background.png packaging/dmg-background@2x.png -out dmg-bg.tiff
+          brew install create-dmg >/dev/null 2>&1 || true
+          ok=0
+          if command -v create-dmg >/dev/null; then
+            for try in 1 2 3; do
+              rm -f installers/DSP-Tuner-Mac.dmg
+              if create-dmg --volname "DSP Tuner" --volicon packaging/icon.png --background dmg-bg.tiff \
+                   --window-pos 200 120 --window-size 660 422 --icon-size 112 --text-size 13 \
+                   --icon "DSP Tuner.app" 175 200 --hide-extension "DSP Tuner.app" \
+                   --app-drop-link 485 200 --no-internet-enable \
+                   "installers/DSP-Tuner-Mac.dmg" "dist/DSP Tuner.app"; then ok=1; break; fi
+              sleep 5
+            done
+          fi
+          if [ $ok = 0 ]; then   # plain fallback
+            mkdir -p dmg; cp -R "dist/DSP Tuner.app" dmg/; ln -s /Applications dmg/Applications
+            hdiutil create -volname "DSP Tuner" -srcfolder dmg -ov -format UDZO "installers/DSP-Tuner-Mac.dmg"
+          fi
+          ls -la installers
       - name: Windows installer (setup.exe)
         if: runner.os == 'Windows'
         shell: pwsh

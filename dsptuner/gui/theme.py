@@ -54,6 +54,13 @@ QCheckBox::indicator {{ width: 16px; height: 16px; border-radius: 4px; border: 1
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
 QStatusBar {{ background: {PANEL}; color: {MUTED}; }}
 QScrollArea {{ border: none; }}
+QPushButton#link {{ background: transparent; border: none; color: {ACCENT}; font-weight: 600; padding: 6px; }}
+QPushButton#link:hover {{ text-decoration: underline; }}
+QTableWidget#mixer {{ background: {PANEL}; border: none; }}
+QTableWidget#mixer QTableCornerButton::section {{ background: {PANEL}; border: none; }}
+QTableWidget#mixer QHeaderView::section {{ background: transparent; color: {MUTED}; font-weight: 600; padding: 6px; }}
+QProgressBar {{ background: {BG}; border: 1px solid {BORDER}; border-radius: 6px; height: 10px; text-align: center; color: transparent; }}
+QProgressBar::chunk {{ background: {ACCENT}; border-radius: 5px; }}
 QToolTip {{ background: {PANEL}; border: 1px solid {BORDER}; color: {TEXT}; }}
 QMenuBar {{ background: {BG}; }} QMenuBar::item:selected {{ background: {PANEL_2}; }}
 QMenu {{ background: {PANEL}; border: 1px solid {BORDER}; }} QMenu::item:selected {{ background: {ACCENT}; }}

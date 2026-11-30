@@ -102,7 +102,7 @@ class CarView(QtWidgets.QWidget):
             col = QtGui.QColor(T.MUTED if c.muted else (T.ACCENT if sel else T.TEXT))
             if sel:
                 p.setPen(QtCore.Qt.NoPen)
-                p.setBrush(QtGui.QColor(T.ACCENT_SOFT.replace("#", "#")))
+                p.setBrush(QtGui.QColor(255, 90, 31, 60))
                 p.drawEllipse(QtCore.QPointF(cx, cy), r * 1.9, r * 1.9)
             p.setPen(QtGui.QPen(col, 2))
             p.setBrush(QtGui.QColor(T.BG))
@@ -246,3 +246,59 @@ class QrView(QtWidgets.QWidget):
                     if on:
                         p.drawRect(QtCore.QRectF(x * cell, y * cell, cell + 0.5, cell + 0.5))
         p.end()
+
+
+# ------------------------------------------------------------------ mixer cells
+class MixDelegate(QtWidgets.QStyledItemDelegate):
+    """Shows each mix value as a filled bar with a percentage, edited with a spin box."""
+
+    def paint(self, p, option, index):
+        try:
+            v = int(float(index.data() or 0))
+        except ValueError:
+            v = 0
+        r = option.rect.adjusted(6, 6, -6, -6)
+        p.save()
+        p.setRenderHint(QtGui.QPainter.Antialiasing)
+        hover = bool(option.state & QtWidgets.QStyle.State_MouseOver)
+        p.setPen(QtGui.QPen(QtGui.QColor(T.ACCENT if hover else T.BORDER), 1))
+        p.setBrush(QtGui.QColor(T.PANEL))
+        p.drawRoundedRect(r, 6, 6)
+        if v > 0:
+            fill = QtCore.QRectF(r.x(), r.y(), r.width() * v / 100.0, r.height())
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(QtGui.QColor(255, 90, 31, 70 + int(v * 1.3)))
+            p.drawRoundedRect(fill, 6, 6)
+        f = p.font(); f.setBold(v > 0); p.setFont(f)
+        p.setPen(QtGui.QColor(T.TEXT if v > 0 else T.MUTED))
+        p.drawText(r, QtCore.Qt.AlignCenter, f"{v}%" if v > 0 else "off")
+        p.restore()
+
+    def createEditor(self, parent, option, index):
+        sb = QtWidgets.QSpinBox(parent)
+        sb.setRange(0, 100); sb.setSingleStep(5); sb.setSuffix(" %"); sb.setAlignment(QtCore.Qt.AlignCenter)
+        return sb
+
+    def setEditorData(self, editor, index):
+        try:
+            editor.setValue(int(float(index.data() or 0)))
+        except ValueError:
+            editor.setValue(0)
+
+    def setModelData(self, editor, model, index):
+        editor.interpretText()
+        model.setData(index, str(editor.value()))
+
+
+# ------------------------------------------------------------------ welcome
+class StepCard(QtWidgets.QFrame):
+    def __init__(self, num: int, title: str, text: str):
+        super().__init__()
+        self.setObjectName("panel")
+        self.setMinimumHeight(190)
+        v = QtWidgets.QVBoxLayout(self); v.setContentsMargins(20, 18, 20, 18); v.setSpacing(6)
+        n = QtWidgets.QLabel(str(num)); n.setFixedSize(32, 32); n.setAlignment(QtCore.Qt.AlignCenter)
+        n.setStyleSheet(f"background:{T.ACCENT}; color:white; border-radius:16px; font-weight:800; font-size:15px")
+        t = QtWidgets.QLabel(title); t.setStyleSheet("font-size:16px; font-weight:700")
+        b = QtWidgets.QLabel(text); b.setWordWrap(True); b.setObjectName("muted")
+        v.addWidget(n); v.addSpacing(4); v.addWidget(t); v.addWidget(b); v.addStretch(1)

@@ -83,13 +83,17 @@ The easiest way is to pair the computer with the DSP's **Bluetooth input** and p
 
 If the mic and the output are different audio devices on a Mac and you get an audio error, create an Aggregate Device in Audio MIDI Setup that combines them, and pick it for both. The phone mic doesn't need this.
 
+The Auto-tune tab walks you through it in three numbered steps: microphone, playback, and sound. A progress bar shows each speaker as it's measured. Limits such as maximum boost are under **Show advanced options**.
+
 ### Before you measure
 
 Engine off, doors closed, car quiet, and head unit volume **low**. Start low and raise the sweep level only if the mic level is too quiet.
 
 ## First test with the real DSP
 
-With the car on and USB connected, open DSP Tuner and press **Connect**. The DSP should be listed first. All settings are read back from the DSP. If the values match what the old app shows, the protocol is confirmed for your unit. If something doesn't respond, save the USB log on the Log tab and share it.
+![Welcome screen](docs/screenshot-welcome.png)
+
+With the car on and USB connected, open DSP Tuner. The welcome screen says **DSP found** when it sees the USB adapter. Press **Connect**. All settings are read back from the DSP. If the values match what the old app shows, the protocol is confirmed for your unit. If something doesn't respond, save the USB log on the Log tab and share it.
 
 From source, you can also run:
 

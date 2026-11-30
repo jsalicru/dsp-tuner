@@ -15,17 +15,29 @@ jobs:
   app:
     needs: test
     strategy:
-      matrix: {os: [macos-latest, windows-latest]}
+      matrix: {os: [macos-latest, windows-latest, ubuntu-22.04]}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libportaudio2 libegl1 libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 \
+            libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
+            libfuse2 desktop-file-utils
       - run: pip install -r requirements.txt pyinstaller pillow
       - name: Build
         shell: bash
         run: |
-          if [ "$RUNNER_OS" = macOS ]; then icon=packaging/icon.png; else icon=packaging/icon.ico; fi
+          extra=()
+          if [ "$RUNNER_OS" = Windows ]; then icon=packaging/icon.ico; else icon=packaging/icon.png; fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            pa=$(ldconfig -p | awk '/libportaudio.so.2 /{print $NF; exit}')
+            extra=(--add-binary "$pa:.")
+          fi
           pyinstaller --noconfirm --windowed --name "DSP Tuner" --paths . \
             --collect-submodules dsptuner --add-data "dsptuner/gui/icon.png:dsptuner/gui" \
             --icon "$icon" --osx-bundle-identifier com.dsptuner.app \
@@ -33,12 +45,16 @@ jobs:
             --exclude-module PySide6.QtWebEngineQuick --exclude-module PySide6.QtQuick \
             --exclude-module PySide6.QtQml --exclude-module PySide6.Qt3DCore \
             --exclude-module PySide6.QtPdf --exclude-module PySide6.QtMultimedia \
-            packaging/launcher.py
+            "${extra[@]}" packaging/launcher.py
       - name: Launch the built app
         shell: bash
         env: {QT_QPA_PLATFORM: offscreen, DSPTUNER_SELFTEST: "${{ runner.temp }}/selftest.txt"}
         run: |
-          if [ "$RUNNER_OS" = macOS ]; then exe="dist/DSP Tuner.app/Contents/MacOS/DSP Tuner"; else exe="dist/DSP Tuner/DSP Tuner.exe"; fi
+          case "$RUNNER_OS" in
+            macOS) exe="dist/DSP Tuner.app/Contents/MacOS/DSP Tuner";;
+            Windows) exe="dist/DSP Tuner/DSP Tuner.exe";;
+            *) exe="dist/DSP Tuner/DSP Tuner";;
+          esac
           "$exe" &
           for i in $(seq 1 60); do [ -f "$DSPTUNER_SELFTEST" ] && break; sleep 2; done
           cat "$DSPTUNER_SELFTEST"
@@ -75,6 +91,24 @@ jobs:
           & $iscc packaging\windows_installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem installers
+      - name: Linux app (.AppImage)
+        if: runner.os == 'Linux'
+        env: {APPIMAGE_EXTRACT_AND_RUN: "1", ARCH: x86_64}
+        run: |
+          mkdir -p installers AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          cp -R "dist/DSP Tuner/." AppDir/usr/bin/
+          cp packaging/linux/dsp-tuner.desktop AppDir/
+          cp packaging/linux/dsp-tuner.desktop AppDir/usr/share/applications/
+          python -c "from PIL import Image; Image.open('packaging/icon.png').resize((256,256)).save('AppDir/dsp-tuner.png')"
+          cp AppDir/dsp-tuner.png AppDir/usr/share/icons/hicolor/256x256/apps/
+          cp packaging/linux/AppRun AppDir/AppRun && chmod +x AppDir/AppRun
+          desktop-file-validate AppDir/dsp-tuner.desktop
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ./appimagetool AppDir installers/DSP-Tuner-Linux-x86_64.AppImage
+          QT_QPA_PLATFORM=offscreen DSPTUNER_SELFTEST=$RUNNER_TEMP/st2.txt timeout 60 installers/DSP-Tuner-Linux-x86_64.AppImage || true
+          cat $RUNNER_TEMP/st2.txt
+          ls -la installers
       - uses: actions/upload-artifact@v4
         with:
           name: DSP-Tuner-${{ runner.os }}

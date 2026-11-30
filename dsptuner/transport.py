@@ -39,7 +39,7 @@ class PortInfo:
 
 def _is_bluetooth(device: str, description: str) -> bool:
     text = f"{device} {description}".lower()
-    return "bluetooth" in text or "bthmodem" in text or "-bt" in text
+    return "bluetooth" in text or "bthmodem" in text or "-bt" in text or "rfcomm" in text
 
 
 def list_ports() -> List[PortInfo]:

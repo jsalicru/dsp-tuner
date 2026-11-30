@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DSP Tuner
+Comment=Tune and auto-tune the JBL 8-channel car DSP
+Exec=dsp-tuner
+Icon=dsp-tuner
+Categories=AudioVideo;Audio;
+Terminal=false

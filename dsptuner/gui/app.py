@@ -237,8 +237,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.w_dot.setStyleSheet(f"font-size:22px; color:{T.MUTED}")
             self.w_title.setText("Looking for your DSP…")
             self.w_text.setText("Turn the car on (ignition), plug in the DSP's USB cable, then press Look again."
-                                + ("" if sys.platform == "darwin" else
-                                   " On Windows, install the CH340 USB driver once if you haven't."))
+                                + {"darwin": "",
+                                   "win32": " On Windows, install the CH340 USB driver once if you haven't."}.get(
+                                    sys.platform, " On Ubuntu, remove the brltty package if the DSP never "
+                                                  "shows up (it grabs CH340 adapters)."))
             self.w_connect.setEnabled(False)
 
     def _welcome_connect(self):
@@ -504,7 +506,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 return
         except Exception as exc:
             self.sim = None
-            QtWidgets.QMessageBox.critical(self, APP_NAME, f"Could not open the port:\n{exc}")
+            hint = ""
+            if sys.platform.startswith("linux") and isinstance(exc, PermissionError):
+                hint = ("\n\nOn Linux, your user needs permission to use serial ports. Run\n"
+                        "    sudo usermod -aG dialout $USER\n"
+                        "then log out and back in.")
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f"Could not open the port:\n{exc}{hint}")
             return
         self.device = dev
         self._set_conn("Simulator" if self.sim else "Connected", True)
@@ -990,8 +997,13 @@ def main(argv=None):
     selftest = os.environ.get("DSPTUNER_SELFTEST")
     if selftest:  # used by CI: open the window, then write "ok" and quit
         def _done():
+            try:
+                import sounddevice  # noqa: F401
+                audio = "audio library loaded"
+            except Exception as exc:
+                audio = f"audio library missing: {exc}"
             with open(selftest, "w") as f:
-                f.write("ok")
+                f.write(f"ok ({audio})")
             app.quit()
         QtCore.QTimer.singleShot(1500, _done)
     return app.exec()

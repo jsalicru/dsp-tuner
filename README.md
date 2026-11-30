@@ -1,6 +1,6 @@
 # DSP Tuner
 
-A replacement tuning app for the **JBL 8-channel car DSP** (the one sold with "JBL DSP Software" v2.8.2, built by Haoke/XiongQi). It runs natively on **macOS and Windows**, doesn't need airplane mode, and adds **automatic tuning** with a measurement mic or **your phone**.
+A replacement tuning app for the **JBL 8-channel car DSP** (the one sold with "JBL DSP Software" v2.8.2, built by Haoke/XiongQi). It runs natively on **macOS, Windows and Linux**, doesn't need airplane mode, and adds **automatic tuning** with a measurement mic or **your phone**.
 
 ![Tune page](docs/screenshot-tune.png)
 
@@ -12,6 +12,7 @@ Get the latest build from the **[Releases page](../../releases/tag/latest)**.
 |---|---|---|
 | **Mac** (Apple Silicon) | `DSP-Tuner-Mac.dmg` | Open the .dmg and drag **DSP Tuner** into **Applications**. |
 | **Windows** 10/11 (64-bit) | `DSP-Tuner-Setup.exe` | Run it and follow the wizard. It adds a Start menu entry, an optional desktop icon, and an uninstaller in Apps & Features. |
+| **Linux** (64-bit Intel/AMD: Ubuntu 22.04+, Fedora, Mint, …) | `DSP-Tuner-Linux-x86_64.AppImage` | One file, nothing to install. Make it executable (right-click → Properties → Allow executing, or `chmod +x DSP-Tuner-Linux-x86_64.AppImage`) and double-click it. |
 
 **First launch warnings.** The apps aren't signed with a paid Apple or Microsoft certificate, so each system warns you once.
 
@@ -21,6 +22,10 @@ Get the latest build from the **[Releases page](../../releases/tag/latest)**.
 **USB driver.** The DSP talks over a CH340 USB-serial chip.
 
 - **Mac:** nothing to install. macOS (Big Sur and later) has the driver built in, and the DSP shows up as `/dev/cu.usbserial-…` or `/dev/cu.wchusbserial…`. You don't need Parallels.
+- **Linux:** the driver is built into the kernel, but you may need these one-time fixes:
+  - Give your user access to serial ports, then log out and back in: `sudo usermod -aG dialout $USER` (on Arch: `uucp` instead of `dialout`).
+  - On Ubuntu and Mint, the braille-display service **brltty** grabs CH340 adapters, so the DSP disappears right after you plug it in. If you don't use a braille display, remove it: `sudo apt remove brltty`.
+  - If the AppImage won't start on Ubuntu 22.04 or newer, install FUSE 2: `sudo apt install libfuse2` (24.04: `libfuse2t64`).
 - **Windows:** install the CH340 driver once. It's the `usb drive.EXE` that came with the DSP software, or "CH341SER" from the chip maker, WCH.
 
 ## Why the old app needed airplane mode
@@ -54,7 +59,7 @@ DSP Tuner finds the DSP by the USB ID of its CH340 adapter and skips Bluetooth p
 | Mic | How | Accuracy |
 |---|---|---|
 | **USB measurement mic** (miniDSP UMIK-1 or similar) | Pick it as the input and load its calibration file. | Best. Calibrated across the full range. |
-| **Phone over Wi-Fi** (iPhone or Android), Mac and Windows | Pick "Phone over Wi-Fi" as the input and scan the QR code (see below). | About ±2 dB from 60 Hz to 10 kHz. |
+| **Phone over Wi-Fi** (iPhone or Android), Mac, Windows and Linux | Pick "Phone over Wi-Fi" as the input and scan the QR code (see below). | About ±2 dB from 60 Hz to 10 kHz. |
 | **iPhone as a Continuity mic**, Mac only | macOS Ventura or later, iPhone XR or newer, same Apple ID. The iPhone shows up as an input ("…iPhone Microphone"). | Same as above. |
 
 With a phone, the app leaves deep bass and the top octave alone, because phone mics aren't calibrated there. Phone accuracy is plenty for time alignment, levels, polarity and midrange EQ.
@@ -71,7 +76,7 @@ With a phone, the app leaves deep bass and the top octave alone, because phone m
 6. Put the phone where your head is in the driver's seat, with its bottom mic pointing at the roof. Keep the page open with the screen on.
 7. On an iPhone, open Control Center and set **Mic Mode** to **Standard** or **Wide Spectrum**, not Voice Isolation.
 
-On Windows, the first time you pick the phone mic, Windows Firewall asks whether DSP Tuner may use the network. Allow it on **private networks**.
+On Windows, the first time you pick the phone mic, Windows Firewall asks whether DSP Tuner may use the network. Allow it on **private networks**. On Linux with a firewall turned on (for example `ufw`), allow the port shown in the address, usually 8765: `sudo ufw allow 8765/tcp`.
 
 **How it stays accurate over Wi-Fi.** Wi-Fi lag changes from moment to moment, so every measurement plays two sweeps in one recording: first through a reference speaker, then through the speaker being measured. Timing is taken between the two sweeps inside the same recording, so the lag cancels out. Each audio packet carries its sample position from the phone's audio clock, so the recording is rebuilt exactly even if packets arrive late or out of order.
 
@@ -131,9 +136,9 @@ On a Mac you can also double-click `packaging/run_mac.command`.
 Every push to `main` runs [GitHub Actions](.github/workflows/build.yml), which does four things:
 
 1. Runs the tests.
-2. Builds the Mac app and the Windows app with PyInstaller.
+2. Builds the Mac, Windows and Linux apps with PyInstaller.
 3. Opens each built app once to check it starts.
-4. Packages them as `DSP-Tuner-Mac.dmg` and `DSP-Tuner-Setup.exe` (Inno Setup), and publishes them to the [latest release](../../releases/tag/latest).
+4. Packages them as `DSP-Tuner-Mac.dmg`, `DSP-Tuner-Setup.exe` (Inno Setup) and `DSP-Tuner-Linux-x86_64.AppImage`, and publishes them to the [latest release](../../releases/tag/latest).
 
 To build locally, run `packaging/build_mac.sh` on a Mac or `packaging\build_windows.bat` on Windows.
 

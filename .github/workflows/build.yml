@@ -20,6 +20,31 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install -r requirements.txt pyinstaller
-      - run: pyinstaller --noconfirm --windowed --name "DSP Tuner" packaging/launcher.py
+      - name: Build
+        shell: bash
+        run: >
+          pyinstaller --noconfirm --windowed --name "DSP Tuner" --paths .
+          --collect-submodules dsptuner
+          --osx-bundle-identifier com.dsptuner.app
+          --exclude-module PySide6.QtWebEngineCore --exclude-module PySide6.QtWebEngineWidgets
+          --exclude-module PySide6.QtWebEngineQuick --exclude-module PySide6.QtQuick
+          --exclude-module PySide6.QtQml --exclude-module PySide6.Qt3DCore
+          --exclude-module PySide6.QtPdf --exclude-module PySide6.QtMultimedia
+          packaging/launcher.py
+      - name: Check bundle has the app and Qt
+        shell: bash
+        run: |
+          find dist -iname "*QtWidgets*" | head -3 | grep . 
+          find dist -path "*dsptuner*" | head -3 | grep . || grep -c dsptuner "build/DSP Tuner/xref-DSP Tuner.html"
+      - name: Package (Mac)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent "dist/DSP Tuner.app" "DSP-Tuner-Mac.zip"
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "dist/DSP Tuner" -DestinationPath "DSP-Tuner-Windows.zip"
       - uses: actions/upload-artifact@v4
-        with: {name: "DSP-Tuner-${{ matrix.os }}", path: dist/}
+        with:
+          name: DSP-Tuner-${{ runner.os }}
+          path: DSP-Tuner-*.zip
+          compression-level: 0

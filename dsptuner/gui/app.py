@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 import traceback
 from typing import List, Optional
@@ -20,7 +21,7 @@ from ..measure import AudioSession, MicCalibration, list_audio_devices
 from ..simulator import SimulatedDsp, VirtualCar
 from ..transport import Link, SerialTransport, TrafficLog, list_ports
 from . import theme as T
-from .widgets import CarView, ChannelTile, EqStrip, MixDelegate, QrView, StepCard
+from .widgets import CarView, ChannelTile, EqStrip, MixDelegate, QrView, SlotCard, StepCard
 
 SIM_LABEL = "Simulator (virtual car, no hardware)"
 APP_NAME = "DSP Tuner"
@@ -63,6 +64,7 @@ def panel(*widgets, title: str = "", margins=12, stretch: bool = False) -> QtWid
 
 class Bridge(QtCore.QObject):
     frame = QtCore.Signal(object)
+    slot_done = QtCore.Signal(str, bool, int)   # action, ok, slot
 
 
 class TuneWorker(QtCore.QThread):
@@ -99,6 +101,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.freqs = log_freqs()
         self.bridge = Bridge()
         self.bridge.frame.connect(self._on_frame)
+        self.bridge.slot_done.connect(self._slot_done)
+        self._slot_busy = False
         self._refresh_timer = QtCore.QTimer(self, singleShot=True, interval=120, timeout=self.refresh_all)
         self._build()
         self.refresh_ports()
@@ -129,11 +133,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pages.addWidget(self._build_autotune_page())
         self.pages.addWidget(self._build_log_page())
         self.pages.addWidget(self._build_welcome_page())
+        self.pages.addWidget(self._build_presets_page())
         v.addWidget(self.pages, 1)
         self.status = self.statusBar()
         m = self.menuBar().addMenu("File")
-        m.addAction("Open preset…", self.load_preset, QtGui.QKeySequence.Open)
-        m.addAction("Save preset…", self.save_preset, QtGui.QKeySequence.Save)
+        m.addAction("Open preset file…", self.load_preset, QtGui.QKeySequence.Open)
+        m.addAction("Save preset file…", self.save_preset, QtGui.QKeySequence.Save)
         m.addSeparator()
         m.addAction("Send everything to DSP", self.push_all)
         m.addAction("Read everything from DSP", lambda: self.device and self.device.refresh())
@@ -143,7 +148,7 @@ class MainWindow(QtWidgets.QMainWindow):
         title = QtWidgets.QLabel("DSP <span style='color:%s'>Tuner</span>" % T.ACCENT); title.setObjectName("title")
         h.addWidget(title); h.addSpacing(18)
         self.nav = QtWidgets.QButtonGroup(self); self.nav.setExclusive(True)
-        for i, name in enumerate(("Tune", "Mixer", "Auto-tune", "Log")):
+        for i, name in ((0, "Tune"), (1, "Mixer"), (self.PRESETS, "Presets"), (2, "Auto-tune"), (3, "Log")):
             b = QtWidgets.QPushButton(name); b.setObjectName("nav"); b.setCheckable(True)
             b.clicked.connect(lambda _=False, i=i: self.show_page(i))
             self.nav.addButton(b, i); h.addWidget(b)
@@ -168,6 +173,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return h
 
     WELCOME = 4
+    PRESETS = 5
 
     def show_page(self, i):
         self.pages.setCurrentIndex(i)
@@ -459,6 +465,133 @@ class MainWindow(QtWidgets.QMainWindow):
         v.addWidget(panel(row, self.traffic_view, title="Troubleshooting"), 0)
         return w
 
+    def _build_presets_page(self):
+        intro = QtWidgets.QLabel("Your DSP has 8 memory slots. A saved slot stays in the DSP and works without "
+                                 "the computer. Load swaps the whole tune in one go.")
+        intro.setObjectName("muted"); intro.setWordWrap(True)
+        self.slot_status = QtWidgets.QLabel(); self.slot_status.setObjectName("muted")
+        grid = QtWidgets.QGridLayout(); grid.setSpacing(10)
+        self.slot_cards: List[SlotCard] = []
+        for n in range(1, P.NUM_PRESET_SLOTS + 1):
+            c = SlotCard(n)
+            c.load_clicked.connect(self.recall_slot)
+            c.save_clicked.connect(self.save_slot)
+            c.rename_clicked.connect(self.rename_slot)
+            c.delete_clicked.connect(self.delete_slot)
+            self.slot_cards.append(c)
+            grid.addWidget(c, (n - 1) // 4, (n - 1) % 4)
+        b_reload = QtWidgets.QPushButton("Read slots again")
+        b_reload.clicked.connect(lambda: self.device and self.device.refresh())
+        top = QtWidgets.QHBoxLayout(); top.addWidget(intro, 1); top.addWidget(self.slot_status); top.addWidget(b_reload)
+        dsp_panel = panel(top, grid, title="On the DSP")
+
+        files_lab = QtWidgets.QLabel("Keep a copy of a tune on this computer, share it, or move it to another car. "
+                                     "Opening a file sends it to the DSP right away. Save it to a slot above "
+                                     "to keep it in the DSP.")
+        files_lab.setObjectName("muted"); files_lab.setWordWrap(True)
+        b_open = QtWidgets.QPushButton("Import from file…"); b_open.clicked.connect(self.load_preset)
+        b_save = QtWidgets.QPushButton("Export to file…"); b_save.clicked.connect(self.save_preset)
+        row = QtWidgets.QHBoxLayout(); row.addWidget(files_lab, 1); row.addWidget(b_open); row.addWidget(b_save)
+        files_panel = panel(row, title="Files on this computer")
+
+        w = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(w); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(10)
+        v.addWidget(dsp_panel); v.addWidget(files_panel); v.addStretch(1)
+        return w
+
+    # ------------------------------------------------ on-device preset slots
+    def refresh_slots(self):
+        dev = self.device
+        infos = dev.slots() if dev else [None] * P.NUM_PRESET_SLOTS
+        for card, info in zip(self.slot_cards, infos):
+            card.set_info(info, busy=self._slot_busy)
+        if not dev:
+            self.slot_status.setText("Not connected")
+        elif self._slot_busy:
+            self.slot_status.setText("Talking to the DSP…")
+        elif not dev.params_complete and not dev.slot_map_seen:
+            self.slot_status.setText("Reading slots…")
+        else:
+            used = sum(i.used for i in infos)
+            self.slot_status.setText(f"{used} of {len(infos)} slots used")
+
+    def _run_slot(self, action: str, slot: int, fn):
+        if not self.device or self._slot_busy:
+            return
+        self._slot_busy = True
+        self.refresh_slots()
+
+        def work():
+            try:
+                ok = bool(fn())
+            except Exception:  # pragma: no cover - reported as a failure
+                traceback.print_exc()
+                ok = False
+            self.bridge.slot_done.emit(action, ok, slot)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _slot_done(self, action: str, ok: bool, slot: int):
+        self._slot_busy = False
+        name = self.device.slots()[slot - 1].label if self.device else f"Slot {slot}"
+        if ok:
+            self.log({"save": f"Saved the current tune to slot {slot} ({name})",
+                      "load": f"Loaded slot {slot} ({name})",
+                      "delete": f"Deleted slot {slot}"}[action])
+        else:
+            what = {"save": "save to", "load": "load", "delete": "delete"}[action]
+            self.log(f"The DSP didn't confirm the {action} of slot {slot}")
+            QtWidgets.QMessageBox.warning(
+                self, APP_NAME, f"The DSP didn't confirm it could {what} slot {slot}.\n\n"
+                "Check the USB cable, press Read slots again, and try once more. If it keeps happening, "
+                "save the USB log on the Log tab and share it.")
+        self.refresh_slots()
+        self.refresh_all()
+
+    def _ask_slot_name(self, slot: int, current: str) -> Optional[str]:
+        dlg = QtWidgets.QInputDialog(self)
+        dlg.setWindowTitle(APP_NAME)
+        dlg.setLabelText(f"Name for slot {slot} (up to {P.PRESET_NAME_MAX} letters):")
+        dlg.setTextValue(current)
+        le = dlg.findChild(QtWidgets.QLineEdit)
+        if le:
+            le.setMaxLength(P.PRESET_NAME_MAX)
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        return P.clean_preset_name(dlg.textValue())
+
+    def save_slot(self, slot: int):
+        if not self.device:
+            return
+        info = self.device.slots()[slot - 1]
+        if info.used and QtWidgets.QMessageBox.question(
+                self, APP_NAME, f"Slot {slot} already holds \"{info.label}\". Replace it with the current tune?"
+        ) != QtWidgets.QMessageBox.Yes:
+            return
+        name = self._ask_slot_name(slot, info.name if info.used else "")
+        if name is None:
+            return
+        self._run_slot("save", slot, lambda: self.device.save_slot(slot, name))
+
+    def recall_slot(self, slot: int):
+        self._run_slot("load", slot, lambda: self.device.recall_slot(slot))
+
+    def rename_slot(self, slot: int):
+        if not self.device:
+            return
+        info = self.device.slots()[slot - 1]
+        name = self._ask_slot_name(slot, info.name)
+        if name is not None:
+            self.device.rename_slot(slot, name)
+            self.refresh_slots()
+
+    def delete_slot(self, slot: int):
+        if not self.device:
+            return
+        info = self.device.slots()[slot - 1]
+        if QtWidgets.QMessageBox.question(self, APP_NAME, f"Delete slot {slot} (\"{info.label}\") from the DSP?"
+                                          ) != QtWidgets.QMessageBox.Yes:
+            return
+        self._run_slot("delete", slot, lambda: self.device.delete_slot(slot))
+
     # ------------------------------------------------ connection
     def refresh_ports(self):
         self.port_box.clear()
@@ -540,6 +673,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.refresh_all()
 
     def refresh_all(self):
+        self.refresh_slots()
         st = self.state
         c = self.ch
         self.carview.set_channels(st.channels, self.cur_ch)

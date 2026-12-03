@@ -38,13 +38,22 @@ def main(argv=None) -> int:
     dev = DspDevice(Link(SerialTransport(port), traffic=TrafficLog(a.log)))
     ok = dev.connect()
     print("Handshake:", "OK" if ok else "no answer")
-    time.sleep(2.0)
+    end = time.time() + 6.0
+    while time.time() < end and not dev.params_complete:
+        time.sleep(0.1)
+    print("Settings download:", "all 4 pages" if dev.params_complete else "incomplete (see the log)")
     st = dev.state
     print(f"Master volume {st.main_volume_db:+.1f} dB")
     for i, c in enumerate(st.channels, start=1):
         eq = sum(1 for b in c.eq if b.gain_db)
         print(f"CH{i}: level {c.level_db:+.1f} dB, delay {c.delay_ms:.2f} ms, HP {c.hp_freq} Hz/{c.hp_slope}, "
               f"LP {c.lp_freq} Hz/{c.lp_slope}, {'inverted' if c.inverted else 'normal'}, {eq} EQ bands active")
+    used = [s for s in dev.slots() if s.used]
+    if not dev.slot_map_seen:
+        print("Preset slots: the DSP did not report its slot list")
+    else:
+        print("Preset slots:", ", ".join(f"{s.slot} {s.label}{' (playing)' if s.active else ''}" for s in used)
+              if used else "all empty")
     if dev.unknown_frames:
         print(f"{len(dev.unknown_frames)} frames not yet understood (kept in the log)")
     dev.close()

@@ -40,7 +40,11 @@ DSP Tuner finds the DSP by the USB ID of its CH340 adapter and skips Bluetooth p
 - **31-band EQ** per output (frequency, gain and Q), with a live response plot.
 - **Input mixer:** route the 6 analog and 2 digital inputs to the 8 outputs.
 - **Auto-tune** with a mic. It sets time alignment, levels, polarity at each crossover, safe crossovers, and up to 31 EQ bands per output (details below).
-- **Presets:** save and load a whole tune as a `.json` file (File menu).
+- **Presets tab:** the DSP's 8 memory slots, read automatically when you connect. Load a slot, save the current tune to a slot (with a name up to 10 letters), rename or delete a slot. Saved slots live in the DSP and work without the computer.
+- **Import / export files:** keep a whole tune as a `.json` file on your computer (Presets tab or File menu), to back it up or share it.
+
+![Presets tab](docs/screenshot-presets.png)
+
 - **Simulator:** pick "Simulator (virtual car, no hardware)" in the device list to try everything without the DSP.
 - **USB log:** every message to and from the DSP is logged on the Log tab, so problems with a real unit are easy to report.
 
@@ -117,6 +121,9 @@ Everything about the protocol came from reading the vendor files. The vendor cod
 | Frame format, checksum, 115200 baud, connect/handshake, command numbers | High (read directly from the DLL) |
 | Encoding of volume, levels, EQ (freq/gain/Q), crossover frequencies and slopes, delay | High (from the vendor UI code) |
 | Filter-type codes (Butterworth/Linkwitz/Bessel), speaker-assign codes | Unconfirmed, so the app leaves them as the DSP reports them |
+| Preset slots: recall/save/delete commands, slot map bits, slot names | High (read directly from the DLL and the vendor app's code) |
+| Settings arrive in 4 pages; the app asks for each page as the vendor DLL does | High (from the DLL's receive handler) |
+| Which page carries the slot list, and whether the DSP sends a recalled slot's settings by itself | Unconfirmed. The app reads everything again after a recall to be safe |
 | How the DSP answers each setter | Unconfirmed until the first hardware test (the USB log will show it) |
 
 ## Run from source

@@ -7,6 +7,7 @@ distances to each speaker.
 """
 from __future__ import annotations
 
+import copy
 import queue
 import threading
 from dataclasses import dataclass, field
@@ -31,6 +32,17 @@ class SimulatedDsp(Transport):
         self.echo_sets = echo_sets
         self.received: List[P.Frame] = []
         self._lock = threading.Lock()
+        # Preset slots. The real firmware keeps these in flash; here they live in memory.
+        self.slots: Dict[int, DspState] = {}
+        self.slot_map = 0
+        self.slot_names: Dict[int, str] = {}
+        self.current_slot = 1
+        self.ack_presets = True     # False mimics firmware that never confirms
+
+    def _send_state(self) -> None:
+        for raw in self.state.all_frames():
+            for fr in P.iter_frames(raw):
+                self._reply(fr.cmd, fr.data)
 
     def _reply(self, cmd: int, data) -> None:
         self._rx.put(P.build_frame(cmd, data, header=P.RX_HEADER))
@@ -49,9 +61,46 @@ class SimulatedDsp(Transport):
         if not self.linked:
             return  # the real firmware ignores everything until linked
         if f.cmd == P.Cmd.REQUEST_PARAMETERS:
-            for raw in self.state.all_frames():
-                for fr in P.iter_frames(raw):
-                    self._reply(fr.cmd, fr.data)
+            page = f.data[1] if len(f.data) >= 2 else 1
+            # Which page carries what on the real unit is unknown; here page 1
+            # has the sound settings and page 4 the slot list.
+            if page == 1:
+                self._send_state()
+            elif page == P.NUM_PARAM_PAGES:
+                self._reply(P.Cmd.CUR_SCENE, P.u16(self.slot_map))
+                for n, name in sorted(self.slot_names.items()):
+                    self._reply(P.Cmd.SCENE_NAME, bytes([n]) + name.encode("latin-1"))
+            self._reply(P.Cmd.REQUEST_PARAMETERS, [0, page])
+            return
+        slot = f.data[1] if len(f.data) >= 2 else 0
+        if f.cmd in (P.Cmd.MANAGER_PRESET, P.Cmd.SAVE_PRESET, P.Cmd.DELETE_PRESET):
+            if not 1 <= slot <= P.MAX_PRESET_SLOTS:
+                return
+            if f.cmd == P.Cmd.SAVE_PRESET:
+                self.slots[slot] = copy.deepcopy(self.state)
+                self.current_slot = slot
+            elif f.cmd == P.Cmd.DELETE_PRESET:
+                self.slots.pop(slot, None)
+            else:
+                self.current_slot = slot
+                if slot in self.slots:
+                    keep = self.state.mcu_version
+                    self.state = copy.deepcopy(self.slots[slot])
+                    self.state.mcu_version = keep
+            if self.ack_presets:
+                self._reply(f.cmd, [0, slot])
+                if f.cmd == P.Cmd.MANAGER_PRESET:
+                    self._send_state()
+            return
+        if f.cmd == P.Cmd.CUR_SCENE and len(f.data) >= 2:
+            self.slot_map = (f.data[0] << 8) | f.data[1]
+            self._reply(f.cmd, f.data)
+            return
+        if f.cmd == P.Cmd.SCENE_NAME:
+            parsed = P.parse_preset_name(f.data)
+            if parsed:
+                self.slot_names[parsed[0]] = parsed[1]
+                self._reply(f.cmd, f.data)
             return
         self.state.apply_frame(f)
         if self.echo_sets:

@@ -302,3 +302,56 @@ class StepCard(QtWidgets.QFrame):
         t = QtWidgets.QLabel(title); t.setStyleSheet("font-size:16px; font-weight:700")
         b = QtWidgets.QLabel(text); b.setWordWrap(True); b.setObjectName("muted")
         v.addWidget(n); v.addSpacing(4); v.addWidget(t); v.addWidget(b); v.addStretch(1)
+
+
+class SlotCard(QtWidgets.QFrame):
+    """One of the DSP's on-device preset slots."""
+    load_clicked = QtCore.Signal(int)
+    save_clicked = QtCore.Signal(int)
+    rename_clicked = QtCore.Signal(int)
+    delete_clicked = QtCore.Signal(int)
+
+    def __init__(self, slot: int):
+        super().__init__()
+        self.slot = slot
+        self.setObjectName("panel")
+        self.setMinimumHeight(150)
+        v = QtWidgets.QVBoxLayout(self); v.setContentsMargins(16, 14, 16, 14); v.setSpacing(4)
+        top = QtWidgets.QHBoxLayout()
+        num = QtWidgets.QLabel(f"SLOT {slot}"); num.setObjectName("section")
+        self.badge = QtWidgets.QLabel("● Playing now")
+        self.badge.setStyleSheet(f"color:{T.ACCENT}; font-weight:700; font-size:11px")
+        top.addWidget(num); top.addStretch(1); top.addWidget(self.badge)
+        self.name = QtWidgets.QLabel(); self.name.setStyleSheet("font-size:17px; font-weight:700")
+        self.sub = QtWidgets.QLabel(); self.sub.setObjectName("muted")
+        row = QtWidgets.QHBoxLayout(); row.setSpacing(6)
+        self.btn_load = QtWidgets.QPushButton("Load"); self.btn_load.setObjectName("primary")
+        self.btn_save = QtWidgets.QPushButton("Save here")
+        self.btn_more = QtWidgets.QToolButton(); self.btn_more.setText("⋯")
+        self.btn_more.setPopupMode(QtWidgets.QToolButton.InstantPopup)
+        menu = QtWidgets.QMenu(self.btn_more)
+        self.act_rename = menu.addAction("Rename…", lambda: self.rename_clicked.emit(self.slot))
+        self.act_delete = menu.addAction("Delete", lambda: self.delete_clicked.emit(self.slot))
+        self.btn_more.setMenu(menu)
+        self.btn_load.clicked.connect(lambda: self.load_clicked.emit(self.slot))
+        self.btn_save.clicked.connect(lambda: self.save_clicked.emit(self.slot))
+        row.addWidget(self.btn_load, 1); row.addWidget(self.btn_save, 1); row.addWidget(self.btn_more)
+        v.addLayout(top); v.addWidget(self.name); v.addWidget(self.sub); v.addStretch(1); v.addLayout(row)
+        self.set_info(None)
+
+    def set_info(self, info, busy: bool = False):
+        """info is a device.PresetSlot, or None when no DSP is connected."""
+        online = info is not None
+        used = online and info.used
+        if not online:
+            self.name.setText("—"); self.sub.setText("Connect the DSP")
+        elif used:
+            self.name.setText(info.label); self.sub.setText("Saved on the DSP")
+        else:
+            self.name.setText("Empty"); self.sub.setText("Nothing saved yet")
+        self.badge.setVisible(bool(used and info.active))
+        self.setStyleSheet(f"QFrame#panel {{ border-color: {T.ACCENT}; }}" if used and info.active else "")
+        self.btn_load.setEnabled(used and not busy)
+        self.btn_save.setEnabled(online and not busy)
+        self.btn_more.setEnabled(online and not busy)
+        self.act_delete.setEnabled(bool(used))

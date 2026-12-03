@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -29,6 +30,25 @@ WIRELESS_HINTS = ("iphone", "ipad", "airpods", "continuity")
 PHONE_LABEL = "Phone over Wi-Fi (iPhone or Android)"
 
 T.setup_pyqtgraph()
+
+
+def log_folder() -> str:
+    docs = QtCore.QStandardPaths.writableLocation(QtCore.QStandardPaths.DocumentsLocation) \
+        or os.path.expanduser("~")
+    return os.path.join(docs, "DSP Tuner logs")
+
+
+def reveal_file(path: str) -> None:
+    """Show a file selected in Finder / Explorer (Linux: open its folder)."""
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", path])
+        elif sys.platform == "win32":
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        else:
+            QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(os.path.dirname(path)))
+    except Exception:  # pragma: no cover - best effort
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(os.path.dirname(path)))
 
 
 def make_plot(title: str = "") -> pg.PlotWidget:
@@ -103,6 +123,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.bridge.frame.connect(self._on_frame)
         self.bridge.slot_done.connect(self._slot_done)
         self._slot_busy = False
+        self._last_traffic: Optional[TrafficLog] = None
+        self._last_port = ""
         self._refresh_timer = QtCore.QTimer(self, singleShot=True, interval=120, timeout=self.refresh_all)
         self._build()
         self.refresh_ports()
@@ -142,6 +164,8 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addSeparator()
         m.addAction("Send everything to DSP", self.push_all)
         m.addAction("Read everything from DSP", lambda: self.device and self.device.refresh())
+        m.addSeparator()
+        m.addAction("Save log and show file", self.send_log)
 
     def _build_header(self):
         h = QtWidgets.QHBoxLayout(); h.setSpacing(6)
@@ -451,12 +475,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.log_view = QtWidgets.QPlainTextEdit(readOnly=True)
         self.traffic_view = QtWidgets.QPlainTextEdit(readOnly=True)
         self.traffic_view.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
-        b = QtWidgets.QPushButton("Save USB log…"); b.clicked.connect(self.save_traffic)
+        b = QtWidgets.QPushButton("Save USB log as…"); b.clicked.connect(self.save_traffic)
+        send = QtWidgets.QPushButton("Save log and show file"); send.setObjectName("primary")
+        send.setToolTip("Saves the log in Documents/DSP Tuner logs and shows it so you can attach it to a message")
+        send.clicked.connect(self.send_log)
         show = QtWidgets.QPushButton("Show USB traffic"); show.setCheckable(True)
-        lab = QtWidgets.QLabel("If something on the DSP doesn't respond, save the USB log and share it. "
-                               "It records every message to and from the DSP.")
+        lab = QtWidgets.QLabel("If something on the DSP doesn't respond, press Save log and show file, then attach "
+                               "the file to a message. It records every message to and from the DSP.")
         lab.setObjectName("muted"); lab.setWordWrap(True)
-        row = QtWidgets.QHBoxLayout(); row.addWidget(lab, 1); row.addWidget(show); row.addWidget(b)
+        row = QtWidgets.QHBoxLayout(); row.addWidget(lab, 1); row.addWidget(show); row.addWidget(b); row.addWidget(send)
         self.traffic_view.setVisible(False)
         show.toggled.connect(self.traffic_view.setVisible)
         show.toggled.connect(lambda on: show.setText("Hide USB traffic" if on else "Show USB traffic"))
@@ -480,9 +507,12 @@ class MainWindow(QtWidgets.QMainWindow):
             c.delete_clicked.connect(self.delete_slot)
             self.slot_cards.append(c)
             grid.addWidget(c, (n - 1) // 4, (n - 1) % 4)
+        b_log = QtWidgets.QPushButton("Save log and show file")
+        b_log.setToolTip("If the slots don't match the old app, send this file")
+        b_log.clicked.connect(self.send_log)
         b_reload = QtWidgets.QPushButton("Read slots again")
         b_reload.clicked.connect(lambda: self.device and self.device.refresh())
-        top = QtWidgets.QHBoxLayout(); top.addWidget(intro, 1); top.addWidget(self.slot_status); top.addWidget(b_reload)
+        top = QtWidgets.QHBoxLayout(); top.addWidget(intro, 1); top.addWidget(self.slot_status); top.addWidget(b_log); top.addWidget(b_reload)
         dsp_panel = panel(top, grid, title="On the DSP")
 
         files_lab = QtWidgets.QLabel("Keep a copy of a tune on this computer, share it, or move it to another car. "
@@ -539,10 +569,15 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             what = {"save": "save to", "load": "load", "delete": "delete"}[action]
             self.log(f"The DSP didn't confirm the {action} of slot {slot}")
-            QtWidgets.QMessageBox.warning(
-                self, APP_NAME, f"The DSP didn't confirm it could {what} slot {slot}.\n\n"
-                "Check the USB cable, press Read slots again, and try once more. If it keeps happening, "
-                "save the USB log on the Log tab and share it.")
+            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, APP_NAME,
+                                        f"The DSP didn't confirm it could {what} slot {slot}.\n\n"
+                                        "Check the USB cable, press Read slots again, and try once more. "
+                                        "If it keeps happening, save the log and send it.", parent=self)
+            send = box.addButton("Save log and show file", QtWidgets.QMessageBox.ActionRole)
+            box.addButton(QtWidgets.QMessageBox.Close)
+            box.exec()
+            if box.clickedButton() is send:
+                self.send_log()
         self.refresh_slots()
         self.refresh_all()
 
@@ -647,6 +682,8 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.critical(self, APP_NAME, f"Could not open the port:\n{exc}{hint}")
             return
         self.device = dev
+        self._last_traffic = dev.link.traffic
+        self._last_port = self.port_box.currentText()
         self._set_conn("Simulator" if self.sim else "Connected", True)
         self.btn_connect.setText("Disconnect")
         self.log("Connected. Reading settings from the DSP.")
@@ -852,6 +889,40 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.offline_state = st
         self.refresh_all(); self.log(f"Loaded {os.path.basename(path)}")
+
+    def _log_text(self) -> str:
+        out = [f"{APP_NAME} log, saved {time.strftime('%Y-%m-%d %H:%M:%S')}",
+               f"Computer: {sys.platform}, Python {sys.version.split()[0]}",
+               f"Port: {self._last_port or 'never connected'}",
+               f"Connected now: {'yes' if self.device else 'no'}"]
+        dev = self.device
+        if dev:
+            out.append(f"Settings download complete: {'yes' if dev.params_complete else 'no'}")
+            if dev.slot_map_seen:
+                out.append(f"Slot map: 0x{dev.slot_map:04X}  " + ", ".join(
+                    f"{s.slot}:{s.label}{'*' if s.active else ''}" for s in dev.slots() if s.used))
+            else:
+                out.append("Slot map: not reported by the DSP")
+            if dev.unknown_frames:
+                out.append(f"Frames not yet understood: {len(dev.unknown_frames)}")
+        out += ["", "== What happened ==", self.log_view.toPlainText(), "", "== USB traffic =="]
+        out += self._last_traffic.lines if self._last_traffic else ["(nothing yet: connect to the DSP first)"]
+        return "\n".join(out) + "\n"
+
+    def send_log(self):
+        """Save the log to Documents/DSP Tuner logs without asking, then show it."""
+        folder = log_folder()
+        try:
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, f"dsp-tuner-log-{time.strftime('%Y-%m-%d-%H%M%S')}.txt")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(self._log_text())
+        except OSError as exc:
+            QtWidgets.QMessageBox.warning(self, APP_NAME, f"Could not save the log:\n{exc}")
+            return None
+        self.log(f"Log saved to {path}")
+        reveal_file(path)
+        return path
 
     def save_traffic(self):
         if not self.device:

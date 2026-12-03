@@ -194,6 +194,7 @@ class DspDevice:
         self.active_slot: Optional[int] = None
         self.slot_map_seen = False
         self.params_complete = False
+        self._ready = threading.Event()
         self._page_retry = 0
         self._acks: Dict[int, threading.Event] = {}
         self._reload_after_recall = False
@@ -237,8 +238,16 @@ class DspDevice:
 
     def connect(self) -> bool:
         self.params_complete = False
+        self._ready.clear()
         self._page_retry = 0
         return self.link.handshake()
+
+    def wait_ready(self, timeout: float = 5.0) -> bool:
+        """Wait until the settings download has finished (all 4 pages).
+
+        Returns False on timeout, e.g. if a unit does not acknowledge pages.
+        """
+        return self._ready.wait(timeout)
 
     # --------------------------------------------- state pages and preset slots
     def _on_slot_frame(self, f: P.Frame) -> None:
@@ -259,6 +268,7 @@ class DspDevice:
                     self.link.send(P.request_parameters_frame(page + 1), pace=self.PACE_S)
                 else:
                     self.params_complete = True
+                    self._ready.set()
             return
         if c == P.Cmd.CUR_SCENE and len(d) >= 2:
             self.slot_map = (d[0] << 8) | d[1]
@@ -409,6 +419,7 @@ class DspDevice:
     def refresh(self) -> None:
         """Read everything from the DSP again (all pages, slot list included)."""
         self.params_complete = False
+        self._ready.clear()
         self._page_retry = 0
         with self._lock:
             self._pending.clear()

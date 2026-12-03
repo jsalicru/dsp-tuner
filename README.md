@@ -42,11 +42,10 @@ DSP Tuner finds the DSP by the USB ID of its CH340 adapter and skips Bluetooth p
 - **Auto-tune** with a mic. It sets time alignment, levels, polarity at each crossover, safe crossovers, and up to 31 EQ bands per output (details below).
 - **Presets tab:** the DSP's 8 memory slots, read automatically when you connect. Load a slot, save the current tune to a slot (with a name up to 10 letters), rename or delete a slot. Saved slots live in the DSP and work without the computer.
 - **Import / export files:** keep a whole tune as a `.json` file on your computer (Presets tab or File menu), to back it up or share it.
-
-![Presets tab](docs/screenshot-presets.png)
-
 - **Simulator:** pick "Simulator (virtual car, no hardware)" in the device list to try everything without the DSP.
 - **USB log:** every message to and from the DSP is logged on the Log tab, so problems with a real unit are easy to report.
+
+![Presets tab](docs/screenshot-presets.png)
 
 ## Auto-tune
 

@@ -156,8 +156,27 @@ def eq_frames(i: int, ch: Channel) -> List[bytes]:
             for b, band in enumerate(ch.eq)]
 
 
+@dataclass
+class PresetSlot:
+    slot: int
+    used: bool
+    name: str = ""
+    active: bool = False
+
+    @property
+    def label(self) -> str:
+        return self.name or f"Slot {self.slot}"
+
+
+# Frames about preset slots and the state download, handled by DspDevice itself.
+_SLOT_CMDS = (P.Cmd.REQUEST_PARAMETERS, P.Cmd.CUR_SCENE, P.Cmd.SCENE_NAME,
+              P.Cmd.MANAGER_PRESET, P.Cmd.SAVE_PRESET, P.Cmd.DELETE_PRESET)
+
+
 class DspDevice:
     """Talks to a DSP over a Link and keeps DspState in sync."""
+
+    ACK_TIMEOUT_S = 3.0
 
     PACE_S = 0.02   # the vendor app spaces commands; the MCU is slow
 
@@ -168,6 +187,16 @@ class DspDevice:
         self.unknown_frames: List[P.Frame] = []
         self._lock = threading.Lock()
         self._pending: Dict[tuple, List[float]] = {}
+        # On-device preset slots
+        self.num_slots = P.NUM_PRESET_SLOTS
+        self.slot_map = 0
+        self.slot_names: Dict[int, str] = {}
+        self.active_slot: Optional[int] = None
+        self.slot_map_seen = False
+        self.params_complete = False
+        self._page_retry = 0
+        self._acks: Dict[int, threading.Event] = {}
+        self._reload_after_recall = False
         link.on_frame = self._on_frame
 
     ECHO_WINDOW_S = 1.5
@@ -182,6 +211,11 @@ class DspDevice:
         return (cmd, b"")
 
     def _on_frame(self, f: P.Frame) -> None:
+        if f.cmd in _SLOT_CMDS:
+            self._on_slot_frame(f)
+            if self.on_change:
+                self.on_change(f)
+            return
         # The DSP may echo what we send. An echo (or any report) for a setting we
         # wrote moments ago must not overwrite newer local changes, so skip it.
         key = self._key(f.cmd, f.data)
@@ -189,9 +223,8 @@ class DspDevice:
         with self._lock:
             sent = self._pending.get(key)
             if sent and now - sent[-1] < self.ECHO_WINDOW_S:
-                sent.pop(0)
-                if not sent:
-                    del self._pending[key]
+                # Echoes and state-download frames for a setting we just wrote
+                # are all ignored until the window ends; ours is the newest.
                 ok = True
             else:
                 self._pending.pop(key, None)
@@ -203,7 +236,108 @@ class DspDevice:
             self.on_change(f)
 
     def connect(self) -> bool:
+        self.params_complete = False
+        self._page_retry = 0
         return self.link.handshake()
+
+    # --------------------------------------------- state pages and preset slots
+    def _on_slot_frame(self, f: P.Frame) -> None:
+        d = f.data
+        c = f.cmd
+        if c == P.Cmd.REQUEST_PARAMETERS:
+            # End of a state page. Same sequence as the vendor DLL: ask for each
+            # page twice, then move on, until page 4 has been acked twice.
+            if len(d) < 2 or not 1 <= d[1] <= P.NUM_PARAM_PAGES:
+                return
+            page = d[1]
+            if self._page_retry < 1:
+                self._page_retry += 1
+                self.link.send(P.request_parameters_frame(page), pace=self.PACE_S)
+            else:
+                self._page_retry = 0
+                if page < P.NUM_PARAM_PAGES:
+                    self.link.send(P.request_parameters_frame(page + 1), pace=self.PACE_S)
+                else:
+                    self.params_complete = True
+            return
+        if c == P.Cmd.CUR_SCENE and len(d) >= 2:
+            self.slot_map = (d[0] << 8) | d[1]
+            self.slot_map_seen = True
+            return
+        if c == P.Cmd.SCENE_NAME:
+            parsed = P.parse_preset_name(d)
+            if parsed:
+                self.slot_names[parsed[0]] = parsed[1]
+            return
+        if len(d) >= 2 and 1 <= d[1] <= P.MAX_PRESET_SLOTS:
+            if c == P.Cmd.MANAGER_PRESET:
+                self.active_slot = d[1]
+                # Settings that follow come from the slot and must win over
+                # anything we wrote just before.
+                with self._lock:
+                    self._pending.clear()
+                if self._reload_after_recall:
+                    # The vendor app relies on the DSP sending the recalled
+                    # settings by itself; ask for them too so the screen matches.
+                    self._reload_after_recall = False
+                    self.refresh()
+            ev = self._acks.get(c)
+            if ev is not None:
+                ev.set()
+
+    def _send_and_wait(self, raw: bytes, ack_cmd: int, timeout: Optional[float]) -> bool:
+        ev = threading.Event()
+        self._acks[ack_cmd] = ev
+        try:
+            self.link.send(raw, pace=self.PACE_S)
+            return ev.wait(self.ACK_TIMEOUT_S if timeout is None else timeout)
+        finally:
+            self._acks.pop(ack_cmd, None)
+
+    def slots(self) -> List[PresetSlot]:
+        return [PresetSlot(n, P.slot_used(self.slot_map, n), self.slot_names.get(n, ""), self.active_slot == n)
+                for n in range(1, self.num_slots + 1)]
+
+    def _write_slot_map(self) -> None:
+        self.link.send(P.slot_map_frame(self.slot_map), pace=self.PACE_S)
+
+    def rename_slot(self, slot: int, name: str) -> None:
+        name = P.clean_preset_name(name)
+        self.slot_names[slot] = name
+        self.link.send(P.preset_name_frame(slot, name), pace=self.PACE_S)
+
+    def save_slot(self, slot: int, name: Optional[str] = None, timeout: Optional[float] = None) -> bool:
+        """Store the DSP's live settings in a slot. True once the DSP confirms.
+
+        Push any unsent changes first: the DSP saves what it is running, not
+        what is on screen.
+        """
+        if name is not None:
+            self.rename_slot(slot, name)
+        if not self._send_and_wait(P.save_preset_frame(slot), P.Cmd.SAVE_PRESET, timeout):
+            return False
+        self.slot_map = P.slot_map_with(self.slot_map, slot, True)
+        self.active_slot = slot
+        self._write_slot_map()
+        return True
+
+    def recall_slot(self, slot: int, timeout: Optional[float] = None) -> bool:
+        """Make the DSP load a slot, then read the settings back."""
+        self._reload_after_recall = True
+        ok = self._send_and_wait(P.recall_preset_frame(slot), P.Cmd.MANAGER_PRESET, timeout)
+        if not ok:
+            self._reload_after_recall = False
+        return ok
+
+    def delete_slot(self, slot: int, timeout: Optional[float] = None) -> bool:
+        if not self._send_and_wait(P.delete_preset_frame(slot), P.Cmd.DELETE_PRESET, timeout):
+            return False
+        self.slot_map = P.slot_map_with(self.slot_map, slot, False)
+        self.slot_names.pop(slot, None)
+        if self.active_slot == slot:
+            self.active_slot = None
+        self._write_slot_map()
+        return True
 
     def _send(self, raw: bytes) -> None:
         now = time.monotonic()
@@ -273,7 +407,12 @@ class DspDevice:
             self._send(raw)
 
     def refresh(self) -> None:
-        self._send(P.request_parameters_frame())
+        """Read everything from the DSP again (all pages, slot list included)."""
+        self.params_complete = False
+        self._page_retry = 0
+        with self._lock:
+            self._pending.clear()
+        self.link.send(P.request_parameters_frame(1), pace=self.PACE_S)
 
     def close(self) -> None:
         self.link.close()

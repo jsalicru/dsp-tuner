@@ -7,6 +7,9 @@
 
 **What's in this build**
 - Full control of the JBL 8-channel DSP: levels, mute, phase, delay, crossovers, 31-band EQ per output, input mixer, presets.
+- **Presets tab:** the DSP's 8 memory slots appear as soon as you connect. Load, save (with a name), rename and delete slots, like the old app. Import and export tunes as files.
+- **Save log and show file** button: saves the USB log to Documents/DSP Tuner logs and shows it in Finder/Explorer, ready to send.
+- Reads all 4 parts of the DSP's settings on connect (earlier builds only read the first part).
 - Finds the DSP by its USB ID, so **no airplane mode** is needed.
 - **Auto-tune:** time alignment, levels, polarity, crossovers and EQ from sweep measurements, with a before/after preview. Nothing changes until you press Apply.
 - **Phone as the mic over Wi-Fi (iPhone or Android, on Mac, Windows and Linux):** pick "Phone over Wi-Fi" in the Auto-tune tab and scan the QR code.

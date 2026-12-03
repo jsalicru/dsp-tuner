@@ -16,8 +16,25 @@ Session start (what the vendor DLL does on each port it tries):
     1. PC sends CONNECT (0x28) with data [0x00, 0x01]
     2. DSP answers LINK_COMPLETE (0x04) with data [x, 1]
     3. PC sends REQUEST_PARAMETERS (0x24) with data [0x00, 0x01]
-    4. DSP streams its whole state back, one frame per setting, using the
+    4. DSP streams its state back, one frame per setting, using the
        same command numbers as the setters below.
+    5. The state comes in 4 pages. After each page the DSP sends 0x24
+       [x, page]. The vendor DLL then asks for the same page once more and,
+       after the second ack, for the next page, up to page 4
+       (ProcessMCUSendPC "McuAckCurUiIdParameterAdr" handler).
+
+On-device preset slots ("scenes" in the vendor code), all confirmed from
+the vendor DLL (SetManagerPreset / SetSavePreset / SetDeletePreset /
+SetCurScene / SetSceneName) and the .NET front end (MainWindow.cs):
+    recall slot N     0x06 [0x00, N]       DSP acks 0x06 [0x00, N] and sends the slot's settings
+    save to slot N    0x07 [0x00, N]       DSP saves its live settings, acks 0x07
+    delete slot N     0x08 [0x00, N]       DSP acks 0x08
+    slot map          0x45 [hi, lo]        16-bit "which slots hold something" map. Slots 1-8 are
+                                           bits 0-7 of hi, slots 9-10 bits 0-1 of lo. The PC owns
+                                           it: after a save/delete ack it sets/clears the bit and
+                                           writes the map back. The DSP reports it with the state.
+    slot name         0x51 [N, chars...]   up to 10 ANSI characters, no padding, both directions
+N counts from 1. The vendor code allows 10 slots; JBL units show 8.
 """
 from __future__ import annotations
 
@@ -46,6 +63,11 @@ SPEED_OF_SOUND_CM_S = 34300.0
 DELAY_S_PER_RAW = DELAY_CM_PER_RAW / SPEED_OF_SOUND_CM_S   # about 10.08 microseconds
 SLOPES_DB_OCT = (6, 12, 18, 24, 30, 36, 42, 48)            # index sent on the wire
 INPUT_SOURCES = ("HI", "HI1", "HI2", "LOW", "BLUETOOTH")
+
+NUM_PRESET_SLOTS = 8       # what JBL units use
+MAX_PRESET_SLOTS = 10      # what the protocol can address
+PRESET_NAME_MAX = 10
+NUM_PARAM_PAGES = 4
 
 DEFAULT_GEQ_FREQS = (20, 25, 31, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315,
                      400, 500, 630, 800, 1000, 1250, 1600, 2000)
@@ -256,8 +278,67 @@ def connect_frame() -> bytes:
     return build_frame(Cmd.CONNECT, [0x00, 0x01])
 
 
-def request_parameters_frame() -> bytes:
-    return build_frame(Cmd.REQUEST_PARAMETERS, [0x00, 0x01])
+def request_parameters_frame(page: int = 1) -> bytes:
+    return build_frame(Cmd.REQUEST_PARAMETERS, [0x00, page & 0xFF])
+
+
+# ---------------------------------------------------------- preset slots
+
+def _check_slot(slot: int) -> None:
+    if not 1 <= slot <= MAX_PRESET_SLOTS:
+        raise ValueError(f"preset slot must be 1..{MAX_PRESET_SLOTS}, got {slot}")
+
+
+def recall_preset_frame(slot: int) -> bytes:
+    _check_slot(slot)
+    return build_frame(Cmd.MANAGER_PRESET, [0x00, slot])
+
+
+def save_preset_frame(slot: int) -> bytes:
+    _check_slot(slot)
+    return build_frame(Cmd.SAVE_PRESET, [0x00, slot])
+
+
+def delete_preset_frame(slot: int) -> bytes:
+    _check_slot(slot)
+    return build_frame(Cmd.DELETE_PRESET, [0x00, slot])
+
+
+def slot_bit(slot: int) -> int:
+    """Bit of the 16-bit slot map (vendor MainWindow.SetSceneStatusToMcu)."""
+    _check_slot(slot)
+    return slot - 1 + 8 if slot <= 8 else slot - 9
+
+
+def slot_map_with(mask: int, slot: int, used: bool) -> int:
+    b = 1 << slot_bit(slot)
+    return (mask | b) if used else (mask & ~b & 0xFFFF)
+
+
+def slot_used(mask: int, slot: int) -> bool:
+    return bool(mask >> slot_bit(slot) & 1)
+
+
+def slot_map_frame(mask: int) -> bytes:
+    return build_frame(Cmd.CUR_SCENE, u16(mask & 0xFFFF))
+
+
+def clean_preset_name(name: str) -> str:
+    raw = (name or "").encode("ascii", "replace")[:PRESET_NAME_MAX]
+    return raw.replace(b"\x00", b"").decode("ascii").strip()
+
+
+def preset_name_frame(slot: int, name: str) -> bytes:
+    _check_slot(slot)
+    return build_frame(Cmd.SCENE_NAME, bytes([slot]) + clean_preset_name(name).encode("ascii"))
+
+
+def parse_preset_name(data: bytes):
+    """0x51 payload -> (slot, name), or None."""
+    if len(data) < 1 or not 1 <= data[0] <= MAX_PRESET_SLOTS:
+        return None
+    name = bytes(data[1:1 + PRESET_NAME_MAX]).split(b"\x00")[0].decode("latin-1").strip()
+    return data[0], name
 
 
 def eq_band_frame(ch_mask_value: int, band: int, freq: float, gain_db: float, q: float,

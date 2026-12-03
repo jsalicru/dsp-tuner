@@ -2,7 +2,7 @@
 import time
 
 from dsptuner import protocol as P
-from dsptuner.device import DspDevice  # noqa: F401
+from dsptuner.device import DspDevice
 from dsptuner.simulator import SimulatedDsp
 from dsptuner.transport import Link
 
@@ -92,4 +92,34 @@ def test_unconfirmed_save_reports_failure():
     assert dev.connect()
     assert not dev.save_slot(1, timeout=0.3)
     assert not P.slot_used(dev.slot_map, 1)
+    dev.close()
+
+
+class SlowDownloadDsp(SimulatedDsp):
+    """Answers each settings-page request late, like a busy MCU."""
+
+    def _handle(self, f):
+        if f.cmd == P.Cmd.REQUEST_PARAMETERS and self.linked:
+            import threading
+            t = threading.Timer(0.4, lambda: SimulatedDsp._handle(self, f))
+            t.daemon = True
+            t.start()
+            return
+        super()._handle(f)
+
+
+def test_autotune_waits_for_settings_download():
+
+    from dsptuner.autotune import AutoTuner
+    from dsptuner.simulator import VirtualCar
+    sim = SlowDownloadDsp()
+    sim.state.channels[2].delay_raw = 77      # differs from the app's defaults
+    dev = DspDevice(Link(sim))
+    dev.PACE_S = 0
+    assert dev.connect()
+    car = VirtualCar()
+    before_state = sim.state.to_json()
+    AutoTuner(dev, lambda ch: car.measure(dev.state, ch)).run()
+    time.sleep(0.3)
+    assert sim.state.to_json() == before_state, "auto-tune must restore what the DSP really had"
     dev.close()

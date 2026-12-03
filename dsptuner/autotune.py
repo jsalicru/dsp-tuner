@@ -271,6 +271,12 @@ class AutoTuner:
         return getattr(self, "_original_state", None) or self.measured_state
 
     def run(self, use_suggested_crossovers: bool = True) -> TuneResult:
+        # Snapshot only after the DSP has sent all its settings, or the
+        # "restore" step would write back half-downloaded defaults.
+        wait = getattr(self.device, "wait_ready", None)
+        if wait and not wait(0):
+            self.progress("Waiting for the DSP's settings")
+            wait(5.0)
         self._original_state = copy.deepcopy(self.device.state)
         try:
             self.prepare(use_suggested_crossovers)

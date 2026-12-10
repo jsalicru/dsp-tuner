@@ -21,13 +21,43 @@ ROLE_ORDER = {"sub": 0, "woofer": 1, "full": 1, "midrange": 2, "tweeter": 3}
 SAFE_TWEETER_HP = 2000
 
 
-def side_of(name: str) -> str:
-    n = f" {name.lower()} "
-    if " l " in n or "left" in n or " fl" in n or " rl" in n:
+def location_side(location: str) -> str:
+    if location.endswith("-l"):
         return "L"
-    if " r " in n or "right" in n or " fr" in n or " rr" in n:
+    if location.endswith("-r"):
         return "R"
     return "C"
+
+
+def location_end(location: str) -> str:
+    """front (dash, front door), rear (rear door, rear deck), or trunk."""
+    if location.startswith("dash-") or location.startswith("front-door-"):
+        return "front"
+    if location.startswith("trunk-"):
+        return "trunk"
+    return "rear"
+
+
+def polarity_chains(channels, measured: List[int]) -> List[List[int]]:
+    """Channels whose crossover polarity is checked together.
+
+    Front and rear are separate, so a rear speaker is not treated as the
+    midrange of the front. A trunk sub is added to every chain and checked
+    against each side.
+    """
+    groups: Dict[Tuple[str, str], List[int]] = {}
+    trunk_subs: List[int] = []
+    for ch in measured:
+        c = channels[ch - 1]
+        if c.role == "sub" and location_end(c.location) == "trunk":
+            trunk_subs.append(ch)
+            continue
+        end = location_end(c.location)
+        if end == "trunk":
+            end = "rear"
+        groups.setdefault((end, location_side(c.location)), []).append(ch)
+    return [sorted({*chans, *trunk_subs}, key=lambda ch: ROLE_ORDER.get(channels[ch - 1].role, 1))
+            for chans in groups.values()]
 
 
 def suggest_crossovers(state: DspState) -> Dict[int, Tuple[int, int, int, int]]:
@@ -226,27 +256,23 @@ class AutoTuner:
             fits[ch] = fit
             c.eq = to_device_layout(fit.bands)
 
-        # 5. Polarity at each crossover between neighbouring drivers on the same side
+        # 5. Polarity at each crossover between neighbours in one end of the car
         def h_new(ch, state):
             return raw[ch] * channel_response(f, state.channels[ch - 1])
 
-        by_side: Dict[str, List[int]] = {}
-        for ch in ms:
-            by_side.setdefault(side_of(new.channels[ch - 1].name), []).append(ch)
-        subs = [ch for ch in ms if new.channels[ch - 1].role == "sub"]
-        for side, chans in by_side.items():
-            chain = sorted({*chans, *subs}, key=lambda ch: ROLE_ORDER.get(new.channels[ch - 1].role, 1))
+        for chain in polarity_chains(new.channels, list(ms)):
             for lo_ch, hi_ch in zip(chain, chain[1:]):
-                if lo_ch in subs and hi_ch in subs:
+                lo, hi = new.channels[lo_ch - 1], new.channels[hi_ch - 1]
+                if lo.role == "sub" and hi.role == "sub":
                     continue
-                fc = np.sqrt(max(new.channels[lo_ch - 1].lp_freq, 20) * max(new.channels[hi_ch - 1].hp_freq, 20))
+                fc = np.sqrt(max(lo.lp_freq, 20) * max(hi.hp_freq, 20))
                 sel = (f > fc / 1.6) & (f < fc * 1.6)
                 if not sel.any():
                     continue
                 normal = np.mean(np.abs(h_new(lo_ch, new) + h_new(hi_ch, new))[sel] ** 2)
                 flipped = np.mean(np.abs(h_new(lo_ch, new) - h_new(hi_ch, new))[sel] ** 2)
-                if 10 * np.log10(flipped / normal) > 1.0 and hi_ch not in subs:
-                    new.channels[hi_ch - 1].inverted = not new.channels[hi_ch - 1].inverted
+                if 10 * np.log10(flipped / normal) > 1.0 and hi.role != "sub":
+                    hi.inverted = not hi.inverted
                     notes[hi_ch].append(f"polarity flipped for a cleaner crossover with CH{lo_ch} near {fc:.0f} Hz")
 
         for ch in ms:

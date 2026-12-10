@@ -6,7 +6,7 @@ import pytest
 
 from dsptuner import protocol as P
 from dsptuner.autoeq import TargetCurve, fit_eq, to_device_layout
-from dsptuner.autotune import AutoTuner
+from dsptuner.autotune import AutoTuner, polarity_chains
 from dsptuner.device import DspDevice, DspState
 from dsptuner.dspmath import db, log_freqs, peaking
 from dsptuner.measure import exp_sweep, impulse_response, ir_to_measurement, MicCalibration
@@ -173,6 +173,21 @@ def test_late_echo_does_not_undo_newer_change():
     dev._on_frame(stale)                  # stale echo arriving before the newest one
     assert dev.state.channels[1].level_db == -9.0
     dev.close()
+
+
+def test_polarity_chains_keep_front_and_rear_apart():
+    state = DspState()
+    state.channels[3].location = "rear-door-l"   # CH4, was front door right
+    state.channels[3].role = "midrange"
+    chains = polarity_chains(state.channels, list(range(1, 9)))
+    front_l = next(c for c in chains if 5 in c and 1 in c)
+    rear_l = next(c for c in chains if 4 in c)
+    assert 4 not in front_l
+    assert 1 not in rear_l and 5 not in rear_l
+    assert 6 not in front_l
+    # both trunk subs are checked against the front left and the rear left
+    assert {7, 8} <= set(front_l)
+    assert {7, 8} <= set(rear_l)
 
 
 def test_tune_file_omits_channel_names_and_roles():

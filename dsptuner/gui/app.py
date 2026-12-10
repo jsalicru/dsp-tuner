@@ -968,8 +968,19 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ------------------------------------------------ refresh views
     def select_channel(self, ch: int):
-        self.cur_ch = ch
+        if ch != self.cur_ch:
+            # The name box (and the other channel editors) stay put while they have
+            # focus, so a click on the diagram would leave the previous channel's
+            # text in the field. Finish that edit on the channel it belongs to first.
+            self._commit_open_editor()
+            self.cur_ch = ch
         self.refresh_all()
+
+    def _commit_open_editor(self):
+        fw = QtWidgets.QApplication.focusWidget()
+        if fw in (self.c_name, self.c_level, self.c_delay, self.c_hp, self.c_lp,
+                  self.band_f, self.band_g, self.band_q):
+            fw.clearFocus()
 
     def refresh_all(self):
         self.refresh_slots()

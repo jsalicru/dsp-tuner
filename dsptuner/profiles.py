@@ -2,8 +2,9 @@
 
 The DSP protocol has no per-channel name, type, or location, so the app used
 to show the built-in 3-way layout again on every launch. A profile keeps
-those eight names, types, and locations on this computer. It is not a tune:
-levels, EQ, crossovers and the rest still live on the DSP and in tune files.
+those eight names, types, and locations on this computer, plus which channel
+pairs share an EQ. It is not a tune: levels, EQ, crossovers and the rest
+still live on the DSP and in tune files.
 
 One computer and one USB cable tune more than one vehicle, so a profile is
 chosen by the name the user gave it. Nothing is inferred from the adapter.
@@ -14,7 +15,7 @@ import json
 import os
 import secrets
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Optional, Sequence, Tuple
 
 from .device import DEFAULT_LOCATIONS, DEFAULT_NAMES, DEFAULT_ROLES, LOCATION_IDS, ROLES
@@ -62,11 +63,19 @@ class ChannelLayout:
     location: str
 
 
+EQ_PAIRS = 4   # CH1+2, CH3+4, CH5+6, CH7+8
+
+
+def default_eq_links() -> List[bool]:
+    return [False] * EQ_PAIRS
+
+
 @dataclass
 class CarProfile:
     id: str
     name: str
     channels: List[ChannelLayout]
+    eq_links: List[bool] = field(default_factory=default_eq_links)
 
 
 def default_channels() -> List[ChannelLayout]:
@@ -106,6 +115,12 @@ def _parse_channels(raw) -> Tuple[List[ChannelLayout], bool]:
     return out, fixed
 
 
+def _parse_eq_links(raw) -> Tuple[List[bool], bool]:
+    if isinstance(raw, list) and len(raw) == EQ_PAIRS and all(isinstance(x, bool) for x in raw):
+        return list(raw), False
+    return default_eq_links(), True
+
+
 def _parse_profile(item) -> Tuple[Optional[CarProfile], bool]:
     if not isinstance(item, dict):
         return None, True
@@ -115,9 +130,10 @@ def _parse_profile(item) -> Tuple[Optional[CarProfile], bool]:
     if not isinstance(pid, str) or not pid or not name:
         return None, True
     channels, fixed = _parse_channels(item.get("channels"))
+    links, links_fixed = _parse_eq_links(item.get("eq_links"))
     if isinstance(raw_name, str) and name != raw_name:
         fixed = True
-    return CarProfile(pid, name, channels), fixed
+    return CarProfile(pid, name, channels, links), fixed or links_fixed
 
 
 class ProfileStore:
@@ -192,6 +208,7 @@ class ProfileStore:
                     "name": profile.name,
                     "channels": [{"name": ch.name, "role": ch.role, "location": ch.location}
                                  for ch in profile.channels],
+                    "eq_links": list(profile.eq_links),
                 }
                 for profile in self.profiles
             ],
@@ -252,6 +269,13 @@ class ProfileStore:
         self.active_id = self.profiles[min(index, len(self.profiles) - 1)].id
         self.save()
         return removed.name
+
+    def set_eq_link(self, pair: int, linked: bool) -> None:
+        """Remember whether EQ edits on channel pair 0..3 (CH1+2, …) write both channels."""
+        if not 0 <= pair < EQ_PAIRS:
+            raise ValueError(pair)
+        self.active().eq_links[pair] = bool(linked)
+        self.save()
 
     def apply_to(self, state) -> None:
         """Stamp this profile's names, types, and locations onto a DSP state. Audio is left alone."""

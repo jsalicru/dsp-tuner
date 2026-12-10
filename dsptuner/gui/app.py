@@ -435,11 +435,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.band_q.editingFinished.connect(lambda: self._set_band(self.eq_strip.current, q=self.band_q.value()))
         b_flat = QtWidgets.QPushButton("Flatten"); b_flat.clicked.connect(self.flatten_eq)
         b_copy = QtWidgets.QPushButton("Copy to…"); b_copy.clicked.connect(self.copy_eq)
+        self.eq_link = QtWidgets.QPushButton(); self.eq_link.setObjectName("toggle"); self.eq_link.setCheckable(True)
+        self.eq_link.setToolTip("EQ edits on this pair are written to both channels. "
+                                "Level, crossover, and delay stay separate.")
+        self.eq_link.clicked.connect(self._eq_link_toggled)
         row = QtWidgets.QHBoxLayout()
         for x in (self.band_lab, QtWidgets.QLabel("Freq"), self.band_f, QtWidgets.QLabel("Gain"), self.band_g,
                   QtWidgets.QLabel("Q"), self.band_q):
             row.addWidget(x)
-        row.addStretch(1); row.addWidget(b_flat); row.addWidget(b_copy)
+        row.addStretch(1); row.addWidget(self.eq_link); row.addWidget(b_flat); row.addWidget(b_copy)
         g.addWidget(panel(self.graph_title, self.eq_plot), 0, 1)
         g.addWidget(panel(self.eq_strip, row, title="31-band EQ"), 1, 1)
 
@@ -941,6 +945,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.vol.blockSignals(True); self.vol.setValue(int(round(st.main_volume_db))); self.vol.blockSignals(False)
             self.vol_lab.setText(f"{int(round(st.main_volume_db))} dB")
         self.graph_title.setText(f"CH{self.cur_ch}  ·  {c.name}")
+        self._sync_eq_link()
         if not self.c_name.hasFocus():
             self.c_name.setText(c.name)
         self.c_role.setCurrentText(c.role)
@@ -1047,23 +1052,61 @@ class MainWindow(QtWidgets.QMainWindow):
             self.profiles.capture(self.state)
         self.refresh_all()
 
+    def _partner(self, ch: int) -> int:
+        return ch + 1 if ch % 2 else ch - 1
+
+    def _eq_channels(self, ch: int) -> List[int]:
+        """Channels an EQ edit should write. A linked pair is both members."""
+        if self.profiles.active().eq_links[(ch - 1) // 2]:
+            return [ch, self._partner(ch)]
+        return [ch]
+
+    def _sync_eq_link(self):
+        ch = self.cur_ch
+        partner = self._partner(ch)
+        lo, hi = min(ch, partner), max(ch, partner)
+        self.eq_link.blockSignals(True)
+        self.eq_link.setChecked(self.profiles.active().eq_links[(ch - 1) // 2])
+        self.eq_link.setText(f"Link CH{lo}+CH{hi}")
+        self.eq_link.blockSignals(False)
+
+    def _eq_link_toggled(self, on: bool):
+        ch = self.cur_ch
+        partner = self._partner(ch)
+        lo, hi = min(ch, partner), max(ch, partner)
+        self.profiles.set_eq_link((ch - 1) // 2, on)
+        if on:
+            bands = [EqBand(b.freq, b.gain_db, b.q, b.eq_type, b.shelf_q) for b in self.ch.eq]
+            self._write_eq([ch, partner], bands)
+            self.log(f"Linked CH{lo} and CH{hi}. CH{partner} EQ now matches CH{ch}.")
+        else:
+            self.log(f"CH{lo} and CH{hi} EQ are no longer linked.")
+        self.refresh_all()
+
+    def _write_eq(self, channels: List[int], bands: List[EqBand]):
+        if self.device:
+            self.device.set_eq_on(channels, bands)
+        else:
+            for ch in channels:
+                self.state.channels[ch - 1].eq = [EqBand(b.freq, b.gain_db, b.q, b.eq_type, b.shelf_q) for b in bands]
+
     def _set_band(self, i, freq=None, gain=None, q=None):
         b = self.ch.eq[i]
         freq = P.eq_freq_clamp(b.freq if freq is None else freq)
         gain = max(P.EQ_GAIN_MIN_DB, min(P.EQ_GAIN_MAX_DB, round(b.gain_db if gain is None else gain, 1)))
         q = max(P.EQ_Q_MIN, min(P.EQ_Q_MAX, round(b.q if q is None else q, 1)))
+        channels = self._eq_channels(self.cur_ch)
         if self.device:
-            self.device.set_eq_band(self.cur_ch, i + 1, freq, gain, q)
+            self.device.set_eq_band_on(channels, i + 1, freq, gain, q)
         else:
-            b.freq, b.gain_db, b.q = float(freq), gain, q
+            for ch in channels:
+                band = self.state.channels[ch - 1].eq[i]
+                band.freq, band.gain_db, band.q = float(freq), gain, q
         self.refresh_all()
 
     def flatten_eq(self):
         bands = [EqBand(float(f)) for f in P.DEFAULT_EQ_FREQS]
-        if self.device:
-            self.device.set_eq(self.cur_ch, bands)
-        else:
-            self.ch.eq = bands
+        self._write_eq(self._eq_channels(self.cur_ch), bands)
         self.refresh_all()
 
     def copy_eq(self):
@@ -1073,12 +1116,14 @@ class MainWindow(QtWidgets.QMainWindow):
         if not ok:
             return
         dst = int(item.split()[0][2:])
-        bands = [EqBand(b.freq, b.gain_db, b.q) for b in self.state.channels[src - 1].eq]
-        if self.device:
-            self.device.set_eq(dst, bands)
-        else:
-            self.state.channels[dst - 1].eq = bands
-        self.log(f"Copied EQ from CH{src} to CH{dst}")
+        bands = [EqBand(b.freq, b.gain_db, b.q, b.eq_type, b.shelf_q) for b in self.state.channels[src - 1].eq]
+        targets = [dst]
+        partner = self._partner(dst)
+        if partner != src and self.profiles.active().eq_links[(dst - 1) // 2]:
+            targets.append(partner)
+        self._write_eq(targets, bands)
+        extra = f" and CH{partner}" if len(targets) > 1 else ""
+        self.log(f"Copied EQ from CH{src} to CH{dst}{extra}")
 
     def on_mix_edit(self, item):
         o = item.row()

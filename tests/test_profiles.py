@@ -7,6 +7,21 @@ from dsptuner.device import DEFAULT_LOCATIONS, DEFAULT_NAMES, DEFAULT_ROLES, Dsp
 from dsptuner.profiles import FILENAME, ProfileStore
 
 
+def test_eq_links_default_off_and_round_trip(tmp_path):
+    store = ProfileStore.open(tmp_path)
+    assert store.active().eq_links == [False, False, False, False]
+    store.set_eq_link(0, True)
+    store.set_eq_link(2, True)
+    again = ProfileStore.open(tmp_path)
+    assert again.active().eq_links == [True, False, True, False]
+    raw = json.loads((tmp_path / FILENAME).read_text())
+    del raw["profiles"][0]["eq_links"]
+    (tmp_path / FILENAME).write_text(json.dumps(raw), encoding="utf-8")
+    repaired = ProfileStore.open(tmp_path)
+    assert repaired.active().eq_links == [False, False, False, False]
+    assert repaired.active().channels[0].name == "Front L tweeter"
+
+
 def test_fresh_store_seeds_my_car(tmp_path):
     store = ProfileStore.open(tmp_path)
     profile = store.active()

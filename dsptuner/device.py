@@ -5,7 +5,7 @@ import json
 import threading
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Sequence
 
 from . import protocol as P
 
@@ -486,20 +486,36 @@ class DspDevice:
             c.lp_slope = slope
             self._send(P.lowpass_slope_frame(ch, slope))
 
+    def set_eq_band_on(self, channels: Sequence[int], band: int, freq: float, gain_db: float, q: float) -> None:
+        """Write one band to every listed channel in a single frame (channel mask)."""
+        if not channels:
+            return
+        freq_f = float(P.eq_freq_clamp(freq))
+        src = self.state.channels[channels[0] - 1].eq[band - 1]
+        for ch in channels:
+            b = self.state.channels[ch - 1].eq[band - 1]
+            b.freq, b.gain_db, b.q = freq_f, gain_db, q
+            b.eq_type, b.shelf_q = src.eq_type, src.shelf_q
+        self._send(P.eq_band_frame(P.ch_mask(*channels), band, freq_f, gain_db, q, src.eq_type, src.shelf_q))
+
     def set_eq_band(self, ch: int, band: int, freq: float, gain_db: float, q: float) -> None:
-        b = self.state.channels[ch - 1].eq[band - 1]
-        b.freq, b.gain_db, b.q = float(P.eq_freq_clamp(freq)), gain_db, q
-        self._send(P.eq_band_frame(P.ch_mask(ch), band, freq, gain_db, q, b.eq_type, b.shelf_q))
+        self.set_eq_band_on([ch], band, freq, gain_db, q)
+
+    def set_eq_on(self, channels: Sequence[int], bands: List[EqBand], force: bool = False) -> None:
+        """Send bands that differ on any listed channel, one frame per band."""
+        for i, b in enumerate(bands[:P.NUM_EQ_BANDS], start=1):
+            want = (P.eq_freq_clamp(b.freq), P.eq_gain_to_raw(b.gain_db), P.eq_q_to_raw(b.q))
+            same = all(
+                (P.eq_freq_clamp(self.state.channels[ch - 1].eq[i - 1].freq),
+                 P.eq_gain_to_raw(self.state.channels[ch - 1].eq[i - 1].gain_db),
+                 P.eq_q_to_raw(self.state.channels[ch - 1].eq[i - 1].q)) == want
+                for ch in channels)
+            if force or not same:
+                self.set_eq_band_on(channels, i, b.freq, b.gain_db, b.q)
 
     def set_eq(self, ch: int, bands: List[EqBand], force: bool = False) -> None:
         """Send only the bands that differ from what the DSP already has."""
-        cur = self.state.channels[ch - 1].eq
-        for i, b in enumerate(bands[:P.NUM_EQ_BANDS], start=1):
-            c = cur[i - 1]
-            same = (P.eq_freq_clamp(c.freq), P.eq_gain_to_raw(c.gain_db), P.eq_q_to_raw(c.q)) == \
-                (P.eq_freq_clamp(b.freq), P.eq_gain_to_raw(b.gain_db), P.eq_q_to_raw(b.q))
-            if force or not same:
-                self.set_eq_band(ch, i, b.freq, b.gain_db, b.q)
+        self.set_eq_on([ch], bands, force)
 
     def set_mix(self, out_ch: int, percents: List[int]) -> None:
         self.state.analog_mix[out_ch - 1] = list(percents)

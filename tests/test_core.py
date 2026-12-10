@@ -35,6 +35,20 @@ def test_parser_handles_noise_split_and_bad_checksum():
     assert p.bad_checksums == 1
 
 
+def test_eq_band_for_a_pair_is_one_frame():
+    sim, dev = make_device()
+    assert dev.connect() and dev.wait_ready(2)
+    dev.set_eq_band_on([1, 2], 3, 100, -2.5, 2.0)
+    time.sleep(0.3)
+    for ch in (0, 1):
+        b = sim.state.channels[ch].eq[2]
+        assert b.freq == 100 and b.gain_db == pytest.approx(-2.5) and b.q == pytest.approx(2.0)
+        assert dev.state.channels[ch].eq[2].gain_db == pytest.approx(-2.5)
+    frames = [f for f in sim.received if f.cmd == P.Cmd.OUT_EQ_A and len(f.data) >= 2 and f.data[1] == 3]
+    assert len(frames) == 1 and frames[0].data[0] == P.ch_mask(1, 2)
+    dev.close()
+
+
 def test_eq_band_encoding_round_trip():
     raw = P.eq_band_frame(P.ch_mask(2), 25, 6300, -4.3, 2.5)
     (f,) = P.iter_frames(raw)

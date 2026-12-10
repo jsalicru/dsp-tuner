@@ -1,0 +1,100 @@
+"""Car profiles: channel names and speaker roles saved on this computer."""
+import json
+
+import pytest
+
+from dsptuner.device import DEFAULT_NAMES, DEFAULT_ROLES, DspState
+from dsptuner.profiles import FILENAME, ProfileStore
+
+
+def test_fresh_store_seeds_my_car(tmp_path):
+    store = ProfileStore.open(tmp_path)
+    profile = store.active()
+    assert profile.name == "My car"
+    assert [(c.name, c.role) for c in profile.channels] == list(zip(DEFAULT_NAMES, DEFAULT_ROLES))
+    assert (tmp_path / FILENAME).is_file()
+    again = ProfileStore.open(tmp_path)
+    assert again.active().id == profile.id
+    assert not again.replaced_unreadable
+
+
+def test_profiles_stay_independent_of_each_other_and_of_audio(tmp_path):
+    store = ProfileStore.open(tmp_path)
+    mine = store.active().id
+    truck = store.create("Truck")
+    state = DspState()
+    state.channels[0].level_db = -6.0
+    state.channels[0].hp_freq = 80
+    state.channels[0].name = "Left horn"
+    state.channels[0].role = "tweeter"
+    store.capture(state)
+
+    raw = json.loads((tmp_path / FILENAME).read_text())
+    saved = next(p for p in raw["profiles"] if p["id"] == truck.id)
+    assert saved["channels"][0] == {"name": "Left horn", "role": "tweeter"}
+    assert "level_db" not in saved["channels"][0]
+
+    store.select(mine)
+    store.apply_to(state)
+    assert state.channels[0].name == "Front L tweeter"
+    assert state.channels[0].level_db == -6.0
+    assert state.channels[0].hp_freq == 80
+
+    store.select(truck.id)
+    store.apply_to(state)
+    assert state.channels[0].name == "Left horn"
+    assert state.channels[0].role == "tweeter"
+    assert state.channels[0].level_db == -6.0
+    assert ProfileStore.open(tmp_path).active().name == "Truck"
+
+
+def test_cannot_delete_the_only_profile(tmp_path):
+    store = ProfileStore.open(tmp_path)
+    assert store.delete_active() is None
+    assert [p.name for p in store.profiles] == ["My car"]
+
+
+def test_delete_selects_a_remaining_profile(tmp_path):
+    store = ProfileStore.open(tmp_path)
+    store.create("Truck")
+    store.create("Wagon")
+    assert store.delete_active() == "Wagon"
+    assert store.active().name == "Truck"
+    assert [p.name for p in ProfileStore.open(tmp_path).profiles] == ["My car", "Truck"]
+
+
+def test_duplicate_and_blank_names_are_refused(tmp_path):
+    store = ProfileStore.open(tmp_path)
+    with pytest.raises(ValueError):
+        store.create("  My   car ")
+    with pytest.raises(ValueError):
+        store.create("   ")
+    store.create("Truck")
+    with pytest.raises(ValueError):
+        store.rename("My car")
+    store.rename("  Work   truck ")
+    assert store.active().name == "Work truck"
+
+
+def test_unreadable_file_is_replaced(tmp_path):
+    (tmp_path / FILENAME).write_text("{not json", encoding="utf-8")
+    store = ProfileStore.open(tmp_path)
+    assert store.replaced_unreadable
+    assert store.active().name == "My car"
+    again = ProfileStore.open(tmp_path)
+    assert not again.replaced_unreadable
+    assert again.active().id == store.active().id
+
+
+def test_broken_channel_falls_back_to_the_builtin_layout(tmp_path):
+    store = ProfileStore.open(tmp_path)
+    pid = store.active().id
+    raw = json.loads((tmp_path / FILENAME).read_text())
+    raw["profiles"][0]["channels"][0]["role"] = "banana"
+    raw["profiles"][0]["channels"][0]["name"] = "  Door   left  "
+    raw["active"] = "missing"
+    (tmp_path / FILENAME).write_text(json.dumps(raw), encoding="utf-8")
+    again = ProfileStore.open(tmp_path)
+    assert again.active().id == pid
+    assert again.active().channels[0].name == "Door left"
+    assert again.active().channels[0].role == "tweeter"

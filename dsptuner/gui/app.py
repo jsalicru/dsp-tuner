@@ -518,11 +518,14 @@ class MainWindow(QtWidgets.QMainWindow):
         return w
 
     def _build_mixer_page(self):
-        lab = QtWidgets.QLabel("How much of each input feeds each speaker output. Double-click a cell to change it. "
+        lab = QtWidgets.QLabel("How much of each input feeds each speaker output. Double-click a cell to change it, "
+                               "or a column title to rename that input. "
                                "The inputs feeding one output can add up to 100%.")
         lab.setObjectName("muted")
         self.mix = QtWidgets.QTableWidget(P.NUM_OUTPUTS, P.NUM_ANALOG_INPUTS)
-        self.mix.setHorizontalHeaderLabels([f"Input {i}" for i in range(1, 7)])
+        self.mix.setHorizontalHeaderLabels(list(self.profiles.active().inputs))
+        self.mix.horizontalHeader().setToolTip("Double-click an input name to rename it. Saved with this car.")
+        self.mix.horizontalHeader().sectionDoubleClicked.connect(self._edit_input_name)
         self.mix.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.mix.verticalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.mix.setItemDelegate(MixDelegate(self.mix))
@@ -988,6 +991,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 it = QtWidgets.QTableWidgetItem(str(st.analog_mix[o][i])); it.setTextAlignment(QtCore.Qt.AlignCenter)
                 self.mix.setItem(o, i, it)
         self.mix.setVerticalHeaderLabels([f"CH{i}  {cc.name}" for i, cc in enumerate(st.channels, start=1)])
+        self.mix.setHorizontalHeaderLabels(list(self.profiles.active().inputs))
         self.mix.blockSignals(False)
         self.plot_eq()
 
@@ -1145,6 +1149,40 @@ class MainWindow(QtWidgets.QMainWindow):
         self._write_eq(targets, bands)
         extra = f" and CH{partner}" if len(targets) > 1 else ""
         self.log(f"Copied EQ from CH{src} to CH{dst}{extra}")
+
+    def _edit_input_name(self, index: int):
+        names = self.profiles.active().inputs
+        if not 0 <= index < len(names):
+            return
+        header = self.mix.horizontalHeader()
+
+        class HeaderNameEdit(QtWidgets.QLineEdit):
+            def keyPressEvent(self, e):
+                if e.key() == QtCore.Qt.Key_Escape:
+                    self.setProperty("cancel", True)
+                    self.clearFocus()
+                    return
+                super().keyPressEvent(e)
+
+        edit = HeaderNameEdit(names[index], header.viewport())
+        edit.setMaxLength(CHANNEL_NAME_MAX)
+        edit.selectAll()
+        edit.setGeometry(header.sectionViewportPosition(index), 0, header.sectionSize(index), header.viewport().height())
+        done = {"v": False}
+
+        def finish():
+            if done["v"]:
+                return
+            done["v"] = True
+            if not edit.property("cancel"):
+                self.profiles.set_input_name(index, edit.text())
+                self.mix.setHorizontalHeaderLabels(list(self.profiles.active().inputs))
+            edit.hide()
+            edit.deleteLater()
+
+        edit.editingFinished.connect(finish)
+        edit.show()
+        edit.setFocus()
 
     def on_mix_edit(self, item):
         o = item.row()

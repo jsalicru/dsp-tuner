@@ -22,6 +22,26 @@ def test_eq_links_default_off_and_round_trip(tmp_path):
     assert repaired.active().channels[0].name == "Front L tweeter"
 
 
+def test_input_names_round_trip_and_repair(tmp_path):
+    store = ProfileStore.open(tmp_path)
+    assert store.active().inputs == [f"Input {i}" for i in range(1, 7)]
+    assert store.set_input_name(0, "  Front RCA  ") == "Front RCA"
+    assert store.set_input_name(2, "") == "Input 3"
+    again = ProfileStore.open(tmp_path)
+    assert again.active().inputs[0] == "Front RCA"
+    assert again.active().inputs[2] == "Input 3"
+    truck = again.create("Truck")
+    assert truck.inputs == [f"Input {i}" for i in range(1, 7)]
+    again.select(again.profiles[0].id)
+    assert again.active().inputs[0] == "Front RCA"
+    raw = json.loads((tmp_path / FILENAME).read_text())
+    del raw["profiles"][0]["inputs"]
+    (tmp_path / FILENAME).write_text(json.dumps(raw), encoding="utf-8")
+    repaired = ProfileStore.open(tmp_path)
+    assert repaired.active().inputs == [f"Input {i}" for i in range(1, 7)]
+    assert repaired.active().channels[0].name == "Front L tweeter"
+
+
 def test_fresh_store_seeds_my_car(tmp_path):
     store = ProfileStore.open(tmp_path)
     profile = store.active()

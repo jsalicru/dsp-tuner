@@ -6,6 +6,7 @@
 - **Windows:** run `DSP-Tuner-Setup.exe`. If SmartScreen appears, click **More info → Run anyway**. Install the CH340 USB driver (`usb drive.EXE` from the DSP's software) once.
 
 **What's in this build**
+- **Version 0.2.0: connection fix for Windows.** The app no longer re-programs the USB port many times a second while waiting for the DSP (this could swallow the DSP's reply on Windows' CH340 driver). If the DSP still doesn't answer, it retries with other USB line settings, then saves a log automatically and shows where it is.
 - Full control of the JBL 8-channel DSP: levels, mute, phase, delay, crossovers, 31-band EQ per output, input mixer, presets.
 - **Presets tab:** the DSP's 8 memory slots appear as soon as you connect. Load, save (with a name), rename and delete slots, like the old app. Import and export tunes as files.
 - **Save log and show file** button: saves the USB log to Documents/DSP Tuner logs and shows it in Finder/Explorer, ready to send.

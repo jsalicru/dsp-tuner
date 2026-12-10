@@ -13,6 +13,7 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from .. import __version__
 from .. import protocol as P
 from ..autoeq import PRESET_TARGETS, FitOptions, TargetCurve
 from ..autotune import AutoTuner, TuneResult
@@ -647,6 +648,55 @@ class MainWindow(QtWidgets.QMainWindow):
         self.conn_label.setText(text)
         self.conn_dot.setStyleSheet(f"color:{T.GOOD if ok else T.BAD}; font-size:16px")
 
+    def _port_report(self) -> List[str]:
+        """Every serial port the computer has, with USB IDs, for the log."""
+        try:
+            from serial.tools import list_ports as lp
+            rows = [f"port {p.device}: {p.description} [{p.hwid}]" for p in lp.comports()]
+        except Exception as exc:  # pragma: no cover
+            rows = [f"could not list ports: {exc}"]
+        return rows or ["no serial ports at all"]
+
+    def _run_connect(self, dev: DspDevice) -> bool:
+        """Run the handshake off the UI thread (it can take ~15 s when the app has
+        to try other USB line settings) while keeping the window responsive."""
+        result = {}
+        status = {"text": ""}
+
+        def work():
+            try:
+                result["ok"] = dev.connect(progress=lambda t: status.__setitem__("text", t))
+            except Exception as exc:  # pragma: no cover
+                dev.link.traffic.note(f"connect failed: {exc!r}")
+                result["ok"] = False
+
+        t = threading.Thread(target=work, name="dsp-connect", daemon=True)
+        t.start()
+        shown = ""
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            while t.is_alive():
+                if status["text"] != shown:
+                    shown = status["text"]
+                    self.log(shown)
+                QtWidgets.QApplication.processEvents(QtCore.QEventLoop.ExcludeUserInputEvents, 50)
+                t.join(0.03)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        return bool(result.get("ok"))
+
+    def _autosave_log(self) -> Optional[str]:
+        try:
+            folder = log_folder()
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, f"dsp-tuner-log-{time.strftime('%Y-%m-%d-%H%M%S')}.txt")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(self._log_text())
+        except OSError:
+            return None
+        self.log(f"Log saved to {path}")
+        return path
+
     def toggle_connect(self):
         if self.device:
             self.device.close(); self.device = None; self.sim = None
@@ -661,16 +711,32 @@ class MainWindow(QtWidgets.QMainWindow):
                 transport = self.sim
             else:
                 transport = SerialTransport(target)
-            dev = DspDevice(Link(transport, traffic=TrafficLog()), on_change=self.bridge.frame.emit)
+            traffic = TrafficLog()
+            traffic.note(f"DSP Tuner {sys.platform}, connecting to {self.port_box.currentText()}")
+            for line in self._port_report():
+                traffic.note(line)
+            dev = DspDevice(Link(transport, traffic=traffic), on_change=self.bridge.frame.emit)
             if self.sim:
                 dev.PACE_S = 0.0
+            self._last_traffic = traffic
+            self._last_port = self.port_box.currentText()
             self.log(f"Connecting to {self.port_box.currentText()} …")
-            QtWidgets.QApplication.processEvents()
-            if not dev.connect():
+            ok = self._run_connect(dev)
+            if not ok:
                 dev.close(); self.sim = None
                 self.log("The DSP did not answer. Check it is powered (ignition on) and the USB cable is in.")
-                QtWidgets.QMessageBox.warning(self, APP_NAME, "No answer from the DSP on that port.\n\n"
-                                              "Make sure the DSP is powered and the USB cable is connected, then press ↻.")
+                path = self._autosave_log()
+                box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Warning, APP_NAME,
+                                            "No answer from the DSP on that port.", parent=self)
+                box.setInformativeText(
+                    "Make sure the DSP is powered (ignition on), the USB cable is connected and the JBL app "
+                    "is closed, then press ↻ and try again."
+                    + (f"\n\nA log of this attempt was saved to:\n{path}\nPlease send that file." if path else ""))
+                show = box.addButton("Show log file", QtWidgets.QMessageBox.ActionRole) if path else None
+                box.addButton(QtWidgets.QMessageBox.Ok)
+                box.exec()
+                if show is not None and box.clickedButton() is show:
+                    reveal_file(path)
                 return
         except Exception as exc:
             self.sim = None
@@ -679,11 +745,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 hint = ("\n\nOn Linux, your user needs permission to use serial ports. Run\n"
                         "    sudo usermod -aG dialout $USER\n"
                         "then log out and back in.")
+            elif sys.platform == "win32" and "denied" in str(exc).lower():
+                hint = "\n\nAnother program has the port open. Close the JBL DSP app and try again."
+            self.log(f"Could not open the port: {exc}")
             QtWidgets.QMessageBox.critical(self, APP_NAME, f"Could not open the port:\n{exc}{hint}")
             return
         self.device = dev
-        self._last_traffic = dev.link.traffic
-        self._last_port = self.port_box.currentText()
         self._set_conn("Simulator" if self.sim else "Connected", True)
         self.btn_connect.setText("Disconnect")
         self.log("Connected. Reading settings from the DSP.")
@@ -892,6 +959,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _log_text(self) -> str:
         out = [f"{APP_NAME} log, saved {time.strftime('%Y-%m-%d %H:%M:%S')}",
+               f"App version: {__version__}",
                f"Computer: {sys.platform}, Python {sys.version.split()[0]}",
                f"Port: {self._last_port or 'never connected'}",
                f"Connected now: {'yes' if self.device else 'no'}"]
@@ -906,7 +974,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if dev.unknown_frames:
                 out.append(f"Frames not yet understood: {len(dev.unknown_frames)}")
         out += ["", "== What happened ==", self.log_view.toPlainText(), "", "== USB traffic =="]
-        out += self._last_traffic.lines if self._last_traffic else ["(nothing yet: connect to the DSP first)"]
+        out += self._last_traffic.lines if self._last_traffic else ["(nothing yet: press Connect first)"]
         return "\n".join(out) + "\n"
 
     def send_log(self):

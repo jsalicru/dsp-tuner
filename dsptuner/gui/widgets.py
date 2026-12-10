@@ -49,8 +49,6 @@ class CarView(QtWidgets.QWidget):
         used = {}
         out = {}
         for i, c in enumerate(self.channels, start=1):
-            if c.role == "unused":
-                continue
             x, y = self.POS.get(c.location, (0.50, 0.50))
             n = used.get(c.location, 0)
             used[c.location] = n + 1
@@ -91,12 +89,15 @@ class CarView(QtWidgets.QWidget):
             cx, cy = x0 + bw * fx, y0 + bh * fy
             r = bw * (0.085 if c.role == "sub" else 0.065)
             sel = ch == self.current
-            col = QtGui.QColor(T.MUTED if c.muted else (T.ACCENT if sel else T.TEXT))
+            unused = c.role == "unused"
+            col = QtGui.QColor(T.ACCENT if sel else (T.MUTED if unused or c.muted else T.TEXT))
             if sel:
                 p.setPen(QtCore.Qt.NoPen)
                 p.setBrush(QtGui.QColor(255, 90, 31, 60))
                 p.drawEllipse(QtCore.QPointF(cx, cy), r * 1.9, r * 1.9)
-            p.setPen(QtGui.QPen(col, 2))
+            pen = QtGui.QPen(col, 2)
+            pen.setStyle(QtCore.Qt.DashLine if unused else QtCore.Qt.SolidLine)
+            p.setPen(pen)
             p.setBrush(QtGui.QColor(T.BG))
             p.drawEllipse(QtCore.QPointF(cx, cy), r, r)
             p.setPen(col)
@@ -203,9 +204,17 @@ class ChannelTile(QtWidgets.QFrame):
             self.level.blockSignals(True); self.level.setValue(int(round(c.level_db * 10))); self.level.blockSignals(False)
         self.level_lab.setText(f"{c.level_db:+.1f} dB")
         self.mute.setChecked(c.muted); self.phase.setChecked(c.inverted)
-        border = T.ACCENT if selected else T.BORDER
+        unused = c.role == "unused"
+        border = T.ACCENT if selected else (T.MUTED if unused else T.BORDER)
         self.setStyleSheet(f"QFrame#panel {{ border: 1px solid {border}; }}")
-        self.setEnabled(c.role != "unused")
+        # The tile stays clickable so an unused channel can be selected and
+        # given a type again. The level and polarity controls stay off, and
+        # clicks on them fall through to the tile.
+        self.setEnabled(True)
+        for wid in (self.level, self.mute, self.phase):
+            wid.setEnabled(not unused)
+            wid.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents, unused)
+        self.setToolTip("Unused. Click to choose a speaker type." if unused else "")
 
 
 # ------------------------------------------------------------------ QR code

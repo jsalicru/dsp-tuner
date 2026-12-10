@@ -559,7 +559,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 if title == "Advanced":
                     self._adv_rows.append(s)
             for lab, wid in rows:
-                f.addRow(lab, wid)
+                if wid is self.phone_box:
+                    f.addRow(wid)
+                else:
+                    f.addRow(lab, wid)
                 if title == "Advanced":
                     self._adv_rows.append(wid)
         def show_adv(on):
@@ -575,7 +578,7 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(self.tune_info)
         left = panel(f, title="Auto-tune", stretch=True)
         scroll = QtWidgets.QScrollArea(); scroll.setWidget(left); scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(400); scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setFixedWidth(520); scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.audio_in.addItem(PHONE_LABEL, "phone")
         import re
         for d in list_audio_devices():
@@ -1259,6 +1262,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.phone_url.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.phone_url.setStyleSheet("font-size:11px")
         self.phone_status = QtWidgets.QLabel("Waiting for the phone…"); self.phone_status.setWordWrap(True)
+        for lab in (self.phone_steps, self.phone_url, self.phone_status):
+            lab.setMinimumWidth(0)
+            lab.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         g.addWidget(self.phone_qr, 0, 0, QtCore.Qt.AlignTop); g.addWidget(self.phone_steps, 0, 1)
         g.addWidget(self.phone_url, 1, 0, 1, 2); g.addWidget(self.phone_status, 2, 0, 1, 2)
         box.setVisible(False)

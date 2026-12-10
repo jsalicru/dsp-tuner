@@ -176,16 +176,20 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction("Save log and show file", self.send_log)
 
     def _build_header(self):
-        h = QtWidgets.QHBoxLayout(); h.setSpacing(6)
+        outer = QtWidgets.QVBoxLayout(); outer.setSpacing(8)
+        nav_row = QtWidgets.QHBoxLayout(); nav_row.setSpacing(6)
         title = QtWidgets.QLabel("DSP <span style='color:%s'>Tuner</span>" % T.ACCENT); title.setObjectName("title")
-        h.addWidget(title); h.addSpacing(18)
+        nav_row.addWidget(title); nav_row.addSpacing(18)
         self.nav = QtWidgets.QButtonGroup(self); self.nav.setExclusive(True)
         for i, name in ((0, "Tune"), (1, "Mixer"), (self.PRESETS, "Presets"), (2, "Auto-tune"), (3, "Log")):
             b = QtWidgets.QPushButton(name); b.setObjectName("nav"); b.setCheckable(True)
             b.clicked.connect(lambda _=False, i=i: self.show_page(i))
-            self.nav.addButton(b, i); h.addWidget(b)
+            self.nav.addButton(b, i); nav_row.addWidget(b)
         self.nav.button(0).setChecked(True)
-        h.addStretch(1)
+        nav_row.addStretch(1)
+
+        tools = QtWidgets.QHBoxLayout(); tools.setSpacing(6)
+        tools.addStretch(1)
         car_lab = QtWidgets.QLabel("CAR"); car_lab.setObjectName("section")
         self.car_header = QtWidgets.QComboBox()
         self.car_header.setMinimumContentsLength(12)
@@ -194,7 +198,7 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.car_header.setToolTip("Channel names, types, and locations for this car")
         self.car_header.activated.connect(self._car_chosen)
-        h.addWidget(car_lab); h.addWidget(self.car_header); h.addSpacing(12)
+        tools.addWidget(car_lab); tools.addWidget(self.car_header); tools.addSpacing(12)
         self.port_box = QtWidgets.QComboBox()
         self.port_box.setMinimumContentsLength(22)
         self.port_box.setMinimumWidth(260)
@@ -206,17 +210,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.conn_dot = QtWidgets.QLabel("●"); self.conn_dot.setStyleSheet(f"color:{T.BAD}; font-size:16px")
         self.conn_label = QtWidgets.QLabel("Offline"); self.conn_label.setObjectName("muted")
         for w in (self.port_box, self.btn_rescan, self.btn_connect):
-            h.addWidget(w)
-        h.addSpacing(8); h.addWidget(self.conn_dot); h.addWidget(self.conn_label); h.addSpacing(18)
-        lab = QtWidgets.QLabel("MASTER"); lab.setObjectName("section"); h.addWidget(lab)
+            tools.addWidget(w)
+        tools.addSpacing(8); tools.addWidget(self.conn_dot); tools.addWidget(self.conn_label); tools.addSpacing(18)
+        lab = QtWidgets.QLabel("MASTER"); lab.setObjectName("section"); tools.addWidget(lab)
         self.vol = QtWidgets.QSlider(QtCore.Qt.Horizontal); self.vol.setRange(-60, 0); self.vol.setFixedWidth(140)
         self.vol_lab = QtWidgets.QLabel("0 dB"); self.vol_lab.setFixedWidth(46)
         self.vol.valueChanged.connect(lambda x: self.vol_lab.setText(f"{x} dB"))
         self.vol.sliderReleased.connect(self._master_changed)
-        h.addWidget(self.vol); h.addWidget(self.vol_lab)
+        tools.addWidget(self.vol); tools.addWidget(self.vol_lab)
+        tools.addStretch(1)
         self.btn_rescan.clicked.connect(self.refresh_ports)
         self.btn_connect.clicked.connect(self.toggle_connect)
-        return h
+        outer.addLayout(nav_row)
+        outer.addLayout(tools)
+        return outer
 
     WELCOME = 4
     PRESETS = 5

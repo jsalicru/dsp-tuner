@@ -215,7 +215,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.conn_label = QtWidgets.QLabel("Offline"); self.conn_label.setObjectName("muted")
         for w in (self.port_box, self.btn_rescan, self.btn_connect):
             tools.addWidget(w)
-        tools.addSpacing(8); tools.addWidget(self.conn_dot); tools.addWidget(self.conn_label); tools.addSpacing(18)
+        self.amp_label = QtWidgets.QLabel(); self.amp_label.setObjectName("muted")
+        self.amp_label.setMinimumWidth(148)
+        self.amp_label.setToolTip("Supply voltage and amplifier temperature from the DSP.")
+        tools.addSpacing(8); tools.addWidget(self.conn_dot); tools.addWidget(self.conn_label)
+        tools.addSpacing(8); tools.addWidget(self.amp_label); tools.addSpacing(18)
         lab = QtWidgets.QLabel("MASTER"); lab.setObjectName("section"); tools.addWidget(lab)
         self.vol = QtWidgets.QSlider(QtCore.Qt.Horizontal); self.vol.setRange(-60, 0); self.vol.setFixedWidth(120)
         self.vol_lab = QtWidgets.QLabel("0 dB"); self.vol_lab.setFixedWidth(46)
@@ -938,6 +942,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.device:
             self.traffic_view.setPlainText("\n".join(self.device.link.traffic.lines[-400:]))
             self.traffic_view.verticalScrollBar().setValue(self.traffic_view.verticalScrollBar().maximum())
+            self._sync_amp()
             link = self.device.link
             if not link.alive:
                 self.log("Lost the USB connection to the DSP")
@@ -979,6 +984,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.sub_vol.isSliderDown():
             self.sub_vol.blockSignals(True); self.sub_vol.setValue(int(round(st.sub_level_db))); self.sub_vol.blockSignals(False)
             self.sub_lab.setText(f"{int(round(st.sub_level_db))} dB")
+        self._sync_amp()
         self.graph_title.setText(f"CH{self.cur_ch}  ·  {c.name}")
         self._sync_eq_link()
         if not self.c_name.hasFocus():
@@ -1055,6 +1061,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.device.set_sub_level(v)
         else:
             self.offline_state.sub_level_db = v
+
+    def _sync_amp(self):
+        reading = P.amp_reading(self.device.amp_status) if self.device and self.device.amp_status else None
+        self.amp_label.setText(f"{reading[0]:.1f} V · {reading[1]}°C" if reading else "")
 
     def _edit(self, what, value, ch: Optional[int] = None):
         ch = ch or self.cur_ch

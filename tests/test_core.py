@@ -47,6 +47,12 @@ def test_sub_level_uses_the_main_volume_scale():
     dev.close()
 
 
+def test_amp_status_reading():
+    assert P.amp_reading(bytes([144, 0, 36])) == (14.4, 36)
+    assert P.amp_reading(bytes([120, 1, 246])) == (12.0, -10)
+    assert P.amp_reading(b"") is None
+
+
 def test_eq_band_for_a_pair_is_one_frame():
     sim, dev = make_device()
     assert dev.connect() and dev.wait_ready(2)

@@ -307,10 +307,11 @@ class DspDevice:
         if self.link.mcu_type is not None:
             out.append(f"DSP model: {P.model_name(self.link.mcu_type)} (type {self.link.mcu_type}), "
                        f"firmware {self.link.mcu_version}")
-        if self.amp_status and len(self.amp_status) >= 3:
-            a = self.amp_status
-            out.append(f"Amp status raw: {a.hex(' ')} (guess: supply {a[0] / 10:.1f} V, "
-                       f"temperature {a[2] - 256 if a[2] > 127 else a[2]} C)")
+        reading = P.amp_reading(self.amp_status) if self.amp_status else None
+        if reading and self.amp_status:
+            volts, temp = reading
+            out.append(f"Amp status raw: {self.amp_status.hex(' ')} "
+                       f"(supply {volts:.1f} V, temperature {temp} C)")
         out.append(f"Status frames from the DSP: {self.link.heartbeats}, "
                    f"last frame {time.monotonic() - self.link.last_rx:.1f} s ago")
         out.append(f"Commands the DSP did not confirm in a row: {self.link.unacked_in_a_row}")

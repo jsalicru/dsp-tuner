@@ -250,6 +250,19 @@ def level_raw_to_db(raw: int) -> float:
     return raw / 2.0 - 60.0
 
 
+def amp_reading(data: bytes) -> Optional[tuple]:
+    """Supply voltage and temperature from an AMP_STATUS payload.
+
+    The JBL app shows both. Byte 0 is taken as tenths of a volt and byte 2
+    as a signed Celsius value. Compare a live reading with the JBL app
+    before trusting the scaling.
+    """
+    if not data or len(data) < 3:
+        return None
+    temp = data[2] - 256 if data[2] > 127 else data[2]
+    return data[0] / 10.0, temp
+
+
 def eq_gain_to_raw(db: float) -> int:
     db = max(EQ_GAIN_MIN_DB, min(EQ_GAIN_MAX_DB, db))
     return int(round(db * 10)) + 150

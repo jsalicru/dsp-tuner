@@ -1,9 +1,9 @@
 """Named car profiles: which speaker is on which output.
 
-The DSP protocol has no per-channel name or speaker role, so the app used
+The DSP protocol has no per-channel name, type, or location, so the app used
 to show the built-in 3-way layout again on every launch. A profile keeps
-those eight names and roles on this computer. It is not a tune: levels, EQ,
-crossovers and the rest still live on the DSP and in tune files.
+those eight names, types, and locations on this computer. It is not a tune:
+levels, EQ, crossovers and the rest still live on the DSP and in tune files.
 
 One computer and one USB cable tune more than one vehicle, so a profile is
 chosen by the name the user gave it. Nothing is inferred from the adapter.
@@ -17,7 +17,7 @@ import sys
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
-from .device import DEFAULT_NAMES, DEFAULT_ROLES, ROLES
+from .device import DEFAULT_LOCATIONS, DEFAULT_NAMES, DEFAULT_ROLES, LOCATION_IDS, ROLES
 
 PROFILE_NAME_MAX = 40
 CHANNEL_NAME_MAX = 40
@@ -59,6 +59,7 @@ def _new_id() -> str:
 class ChannelLayout:
     name: str
     role: str
+    location: str
 
 
 @dataclass
@@ -69,7 +70,7 @@ class CarProfile:
 
 
 def default_channels() -> List[ChannelLayout]:
-    return [ChannelLayout(n, r) for n, r in zip(DEFAULT_NAMES, DEFAULT_ROLES)]
+    return [ChannelLayout(n, r, loc) for n, r, loc in zip(DEFAULT_NAMES, DEFAULT_ROLES, DEFAULT_LOCATIONS)]
 
 
 def _parse_channels(raw) -> Tuple[List[ChannelLayout], bool]:
@@ -77,14 +78,16 @@ def _parse_channels(raw) -> Tuple[List[ChannelLayout], bool]:
     fixed = not isinstance(raw, list) or len(raw) != len(DEFAULT_NAMES)
     rows: Sequence = raw if isinstance(raw, list) else []
     out: List[ChannelLayout] = []
-    for i, (fallback_name, fallback_role) in enumerate(zip(DEFAULT_NAMES, DEFAULT_ROLES)):
-        name, role = fallback_name, fallback_role
+    defaults = list(zip(DEFAULT_NAMES, DEFAULT_ROLES, DEFAULT_LOCATIONS))
+    for i, (fallback_name, fallback_role, fallback_loc) in enumerate(defaults):
+        name, role, location = fallback_name, fallback_role, fallback_loc
         row = rows[i] if i < len(rows) and isinstance(rows[i], dict) else None
         if row is None:
             fixed = True
         else:
             got_name = row.get("name")
             got_role = row.get("role")
+            got_loc = row.get("location")
             if isinstance(got_name, str) and _clean_text(got_name, CHANNEL_NAME_MAX):
                 name = clean_channel_name(got_name, fallback_name)
                 if name != got_name:
@@ -95,7 +98,11 @@ def _parse_channels(raw) -> Tuple[List[ChannelLayout], bool]:
                 role = got_role
             else:
                 fixed = True
-        out.append(ChannelLayout(name, role))
+            if isinstance(got_loc, str) and got_loc in LOCATION_IDS:
+                location = got_loc
+            else:
+                fixed = True
+        out.append(ChannelLayout(name, role, location))
     return out, fixed
 
 
@@ -183,7 +190,8 @@ class ProfileStore:
                 {
                     "id": profile.id,
                     "name": profile.name,
-                    "channels": [{"name": ch.name, "role": ch.role} for ch in profile.channels],
+                    "channels": [{"name": ch.name, "role": ch.role, "location": ch.location}
+                                 for ch in profile.channels],
                 }
                 for profile in self.profiles
             ],
@@ -246,20 +254,23 @@ class ProfileStore:
         return removed.name
 
     def apply_to(self, state) -> None:
-        """Stamp this profile's names and roles onto a DSP state. Audio is left alone."""
+        """Stamp this profile's names, types, and locations onto a DSP state. Audio is left alone."""
         for channel, layout in zip(state.channels, self.active().channels):
             channel.name = layout.name
             channel.role = layout.role
+            channel.location = layout.location
 
     def capture(self, state) -> None:
-        """Remember the names and roles currently on screen. Audio is not stored."""
+        """Remember the names, types, and locations currently on screen. Audio is not stored."""
         layouts: List[ChannelLayout] = []
-        for i, (fallback_name, fallback_role) in enumerate(zip(DEFAULT_NAMES, DEFAULT_ROLES)):
+        defaults = list(zip(DEFAULT_NAMES, DEFAULT_ROLES, DEFAULT_LOCATIONS))
+        for i, (fallback_name, fallback_role, fallback_loc) in enumerate(defaults):
             if i < len(state.channels):
                 channel = state.channels[i]
                 role = channel.role if channel.role in ROLES else fallback_role
-                layouts.append(ChannelLayout(clean_channel_name(channel.name, fallback_name), role))
+                location = channel.location if channel.location in LOCATION_IDS else fallback_loc
+                layouts.append(ChannelLayout(clean_channel_name(channel.name, fallback_name), role, location))
             else:
-                layouts.append(ChannelLayout(fallback_name, fallback_role))
+                layouts.append(ChannelLayout(fallback_name, fallback_role, fallback_loc))
         self.active().channels = layouts
         self.save()

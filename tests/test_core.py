@@ -179,20 +179,25 @@ def test_tune_file_omits_channel_names_and_roles():
     current = DspState()
     current.channels[0].name = "Kick L"
     current.channels[0].role = "woofer"
+    current.channels[0].location = "front-door-l"
     current.channels[0].level_db = -2.0
 
     tune = DspState()
     tune.channels[0].name = "Door left"
     tune.channels[0].role = "midrange"
+    tune.channels[0].location = "front-door-l"
     tune.channels[0].level_db = -4.5
     text = tune.to_tune_json()
     raw = json.loads(text)
     assert "name" not in raw["channels"][0]
     assert "role" not in raw["channels"][0]
+    assert "location" not in raw["channels"][0]
     assert raw["channels"][0]["level_db"] == -4.5
 
     # A full state dump still round-trips the layout. Tune files do not.
-    assert DspState.from_json(tune.to_json()).channels[0].name == "Door left"
+    roundtrip = DspState.from_json(tune.to_json())
+    assert roundtrip.channels[0].name == "Door left"
+    assert roundtrip.channels[0].location == "front-door-l"
 
     loaded = DspState.from_json(text)
     assert loaded.channels[0].name == "Front L tweeter"
@@ -200,6 +205,7 @@ def test_tune_file_omits_channel_names_and_roles():
     loaded.keep_layout_of(current)
     assert loaded.channels[0].name == "Kick L"
     assert loaded.channels[0].role == "woofer"
+    assert loaded.channels[0].location == "front-door-l"
     assert loaded.channels[0].level_db == -4.5
 
     # An older tune file that still carries names must not win over the car.
@@ -208,4 +214,5 @@ def test_tune_file_omits_channel_names_and_roles():
     loaded.keep_layout_of(current)
     assert loaded.channels[0].name == "Kick L"
     assert loaded.channels[0].role == "woofer"
+    assert loaded.channels[0].location == "front-door-l"
     assert loaded.channels[0].level_db == -4.5

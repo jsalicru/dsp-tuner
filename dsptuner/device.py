@@ -11,6 +11,17 @@ from . import protocol as P
 
 ROLES = ("full", "tweeter", "midrange", "woofer", "sub", "unused")
 
+# Where the speaker is mounted. The side is part of the location so a door
+# cannot be given a center. Ids are what gets stored; labels are for the UI.
+LOCATIONS = (
+    ("dash-l", "Dash L"), ("dash-c", "Dash C"), ("dash-r", "Dash R"),
+    ("front-door-l", "Front door L"), ("front-door-r", "Front door R"),
+    ("rear-door-l", "Rear door L"), ("rear-door-r", "Rear door R"),
+    ("rear-deck-l", "Rear deck L"), ("rear-deck-c", "Rear deck C"), ("rear-deck-r", "Rear deck R"),
+    ("trunk-l", "Trunk L"), ("trunk-c", "Trunk C"), ("trunk-r", "Trunk R"),
+)
+LOCATION_IDS = tuple(loc for loc, _label in LOCATIONS)
+
 
 @dataclass
 class EqBand:
@@ -29,6 +40,7 @@ def default_eq() -> List[EqBand]:
 class Channel:
     name: str
     role: str = "full"
+    location: str = "front-door-l"
     level_db: float = 0.0
     muted: bool = False
     inverted: bool = False
@@ -52,11 +64,17 @@ class Channel:
 DEFAULT_NAMES = ("Front L tweeter", "Front R tweeter", "Front L mid", "Front R mid",
                  "Front L woofer", "Front R woofer", "Sub 1", "Sub 2")
 DEFAULT_ROLES = ("tweeter", "tweeter", "midrange", "midrange", "woofer", "woofer", "sub", "sub")
+DEFAULT_LOCATIONS = ("dash-l", "dash-r", "front-door-l", "front-door-r",
+                     "front-door-l", "front-door-r", "trunk-l", "trunk-r")
+
+
+def _default_channels() -> List[Channel]:
+    return [Channel(n, r, loc) for n, r, loc in zip(DEFAULT_NAMES, DEFAULT_ROLES, DEFAULT_LOCATIONS)]
 
 
 @dataclass
 class DspState:
-    channels: List[Channel] = field(default_factory=lambda: [Channel(n, r) for n, r in zip(DEFAULT_NAMES, DEFAULT_ROLES)])
+    channels: List[Channel] = field(default_factory=_default_channels)
     main_volume_db: float = 0.0
     muted: bool = False
     sub_level_db: float = 0.0
@@ -70,20 +88,22 @@ class DspState:
     def to_tune_json(self) -> str:
         """Audio settings for a tune file.
 
-        Channel names and speaker roles belong to the car profile, so a tune
-        file leaves them out. Older files that still have them still load.
+        Channel names, types, and locations belong to the car profile, so a
+        tune file leaves them out. Older files that still have them still load.
         """
         d = asdict(self)
         for c in d["channels"]:
             c.pop("name", None)
             c.pop("role", None)
+            c.pop("location", None)
         return json.dumps(d, indent=2)
 
     def keep_layout_of(self, other: "DspState") -> None:
-        """Copy channel names and roles from other. Audio settings stay."""
+        """Copy channel names, types, and locations from other. Audio settings stay."""
         for dst, src in zip(self.channels, other.channels):
             dst.name = src.name
             dst.role = src.role
+            dst.location = src.location
 
     @staticmethod
     def from_json(text: str) -> "DspState":
@@ -95,6 +115,8 @@ class DspState:
                 c["name"] = DEFAULT_NAMES[i] if i < len(DEFAULT_NAMES) else f"CH{i + 1}"
             if c.get("role") not in ROLES:
                 c["role"] = DEFAULT_ROLES[i] if i < len(DEFAULT_ROLES) else "full"
+            if c.get("location") not in LOCATION_IDS:
+                c["location"] = DEFAULT_LOCATIONS[i] if i < len(DEFAULT_LOCATIONS) else "front-door-l"
             chans.append(Channel(**c))
         return DspState(channels=chans, **d)
 

@@ -1,9 +1,9 @@
-"""Car profiles: channel names and speaker roles saved on this computer."""
+"""Car profiles: channel names, types, and locations saved on this computer."""
 import json
 
 import pytest
 
-from dsptuner.device import DEFAULT_NAMES, DEFAULT_ROLES, DspState
+from dsptuner.device import DEFAULT_LOCATIONS, DEFAULT_NAMES, DEFAULT_ROLES, DspState
 from dsptuner.profiles import FILENAME, ProfileStore
 
 
@@ -11,7 +11,8 @@ def test_fresh_store_seeds_my_car(tmp_path):
     store = ProfileStore.open(tmp_path)
     profile = store.active()
     assert profile.name == "My car"
-    assert [(c.name, c.role) for c in profile.channels] == list(zip(DEFAULT_NAMES, DEFAULT_ROLES))
+    assert [(c.name, c.role, c.location) for c in profile.channels] == list(
+        zip(DEFAULT_NAMES, DEFAULT_ROLES, DEFAULT_LOCATIONS))
     assert (tmp_path / FILENAME).is_file()
     again = ProfileStore.open(tmp_path)
     assert again.active().id == profile.id
@@ -27,16 +28,18 @@ def test_profiles_stay_independent_of_each_other_and_of_audio(tmp_path):
     state.channels[0].hp_freq = 80
     state.channels[0].name = "Left horn"
     state.channels[0].role = "tweeter"
+    state.channels[0].location = "rear-deck-l"
     store.capture(state)
 
     raw = json.loads((tmp_path / FILENAME).read_text())
     saved = next(p for p in raw["profiles"] if p["id"] == truck.id)
-    assert saved["channels"][0] == {"name": "Left horn", "role": "tweeter"}
+    assert saved["channels"][0] == {"name": "Left horn", "role": "tweeter", "location": "rear-deck-l"}
     assert "level_db" not in saved["channels"][0]
 
     store.select(mine)
     store.apply_to(state)
     assert state.channels[0].name == "Front L tweeter"
+    assert state.channels[0].location == "dash-l"
     assert state.channels[0].level_db == -6.0
     assert state.channels[0].hp_freq == 80
 
@@ -44,6 +47,7 @@ def test_profiles_stay_independent_of_each_other_and_of_audio(tmp_path):
     store.apply_to(state)
     assert state.channels[0].name == "Left horn"
     assert state.channels[0].role == "tweeter"
+    assert state.channels[0].location == "rear-deck-l"
     assert state.channels[0].level_db == -6.0
     assert ProfileStore.open(tmp_path).active().name == "Truck"
 

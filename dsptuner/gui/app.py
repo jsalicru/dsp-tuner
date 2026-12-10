@@ -467,8 +467,8 @@ class MainWindow(QtWidgets.QMainWindow):
         b_flat = QtWidgets.QPushButton("Flatten"); b_flat.clicked.connect(self.flatten_eq)
         b_copy = QtWidgets.QPushButton("Copy to…"); b_copy.clicked.connect(self.copy_eq)
         self.eq_link = QtWidgets.QPushButton(); self.eq_link.setObjectName("toggle"); self.eq_link.setCheckable(True)
-        self.eq_link.setToolTip("EQ edits on this pair are written to both channels. "
-                                "Level, crossover, and delay stay separate.")
+        self.eq_link.setToolTip("EQ and crossover edits on this pair are written to both channels. "
+                                "Level, delay, mute, and phase stay separate.")
         self.eq_link.clicked.connect(self._eq_link_toggled)
         row = QtWidgets.QHBoxLayout()
         for x in (self.band_lab, QtWidgets.QLabel("Freq"), self.band_f, QtWidgets.QLabel("Gain"), self.band_g,
@@ -1102,19 +1102,13 @@ class MainWindow(QtWidgets.QMainWindow):
             raw = P.delay_seconds_to_raw(value / 1000.0)
             d.set_delay_raw(ch, raw) if d else setattr(c, "delay_raw", raw)
         elif what in ("hp", "hps"):
-            if what == "hp":
-                c.hp_freq = int(value)
-            else:
-                c.hp_slope = int(value)
-            if d:
-                d.set_highpass(ch, c.hp_freq, c.hp_slope)
+            freq = int(value) if what == "hp" else c.hp_freq
+            slope = int(value) if what == "hps" else c.hp_slope
+            self._write_highpass(self._eq_channels(ch), freq, slope)
         elif what in ("lp", "lps"):
-            if what == "lp":
-                c.lp_freq = int(value)
-            else:
-                c.lp_slope = int(value)
-            if d:
-                d.set_lowpass(ch, c.lp_freq, c.lp_slope)
+            freq = int(value) if what == "lp" else c.lp_freq
+            slope = int(value) if what == "lps" else c.lp_slope
+            self._write_lowpass(self._eq_channels(ch), freq, slope)
         if what in ("name", "role", "location"):
             self.profiles.capture(self.state)
         self.refresh_all()
@@ -1145,10 +1139,28 @@ class MainWindow(QtWidgets.QMainWindow):
         if on:
             bands = [EqBand(b.freq, b.gain_db, b.q, b.eq_type, b.shelf_q) for b in self.ch.eq]
             self._write_eq([ch, partner], bands)
-            self.log(f"Linked CH{lo} and CH{hi}. CH{partner} EQ now matches CH{ch}.")
+            self._write_highpass([ch, partner], self.ch.hp_freq, self.ch.hp_slope)
+            self._write_lowpass([ch, partner], self.ch.lp_freq, self.ch.lp_slope)
+            self.log(f"Linked CH{lo} and CH{hi}. CH{partner} EQ and crossover now match CH{ch}.")
         else:
-            self.log(f"CH{lo} and CH{hi} EQ are no longer linked.")
+            self.log(f"CH{lo} and CH{hi} are no longer linked.")
         self.refresh_all()
+
+    def _write_highpass(self, channels: List[int], freq: int, slope: int) -> None:
+        if self.device:
+            self.device.set_highpass_on(channels, freq, slope)
+        else:
+            for ch in channels:
+                c = self.state.channels[ch - 1]
+                c.hp_freq, c.hp_slope = int(freq), int(slope)
+
+    def _write_lowpass(self, channels: List[int], freq: int, slope: int) -> None:
+        if self.device:
+            self.device.set_lowpass_on(channels, freq, slope)
+        else:
+            for ch in channels:
+                c = self.state.channels[ch - 1]
+                c.lp_freq, c.lp_slope = int(freq), int(slope)
 
     def _write_eq(self, channels: List[int], bands: List[EqBand]):
         if self.device:

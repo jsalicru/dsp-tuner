@@ -67,6 +67,28 @@ def test_eq_band_for_a_pair_is_one_frame():
     dev.close()
 
 
+def test_crossover_for_a_pair_is_one_frame():
+    sim, dev = make_device()
+    assert dev.connect() and dev.wait_ready(2)
+    dev.set_highpass_on([3, 4], 300, 24)
+    dev.set_lowpass_on([3, 4], 2500, 12)
+    time.sleep(0.3)
+    for ch in (2, 3):
+        c = sim.state.channels[ch]
+        assert (c.hp_freq, c.hp_slope, c.lp_freq, c.lp_slope) == (300, 24, 2500, 12)
+        assert (dev.state.channels[ch].hp_freq, dev.state.channels[ch].lp_freq) == (300, 2500)
+    mask = P.ch_mask(3, 4)
+    hp = [f for f in sim.received if f.cmd == P.Cmd.HIGHPASS_FREQ]
+    hps = [f for f in sim.received if f.cmd == P.Cmd.HIGHPASS_SLOPE]
+    lp = [f for f in sim.received if f.cmd == P.Cmd.LOWPASS_FREQ]
+    lps = [f for f in sim.received if f.cmd == P.Cmd.LOWPASS_SLOPE]
+    assert len(hp) == 1 and hp[0].data[0] == mask and ((hp[0].data[1] << 8) | hp[0].data[2]) == 300
+    assert len(hps) == 1 and hps[0].data[0] == mask and hps[0].data[2] == P.slope_to_index(24)
+    assert len(lp) == 1 and lp[0].data[0] == mask and ((lp[0].data[1] << 8) | lp[0].data[2]) == 2500
+    assert len(lps) == 1 and lps[0].data[0] == mask and lps[0].data[2] == P.slope_to_index(12)
+    dev.close()
+
+
 def test_eq_band_encoding_round_trip():
     raw = P.eq_band_frame(P.ch_mask(2), 25, 6300, -4.3, 2.5)
     (f,) = P.iter_frames(raw)

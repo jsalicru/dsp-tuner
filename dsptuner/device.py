@@ -520,21 +520,41 @@ class DspDevice:
         self.state.channels[ch - 1].delay_raw = raw
         self._send(P.delay_frame(ch, raw))
 
-    def set_highpass(self, ch: int, freq: int, slope: Optional[int] = None) -> None:
-        c = self.state.channels[ch - 1]
-        c.hp_freq = freq
-        self._send(P.highpass_frame(ch, freq))
+    def set_highpass_on(self, channels: Sequence[int], freq: int, slope: Optional[int] = None) -> None:
+        """Write one high-pass to every listed channel. Frequency and slope are one frame each."""
+        if not channels:
+            return
+        freq = int(freq)
+        mask = P.ch_mask(*channels)
+        for ch in channels:
+            self.state.channels[ch - 1].hp_freq = freq
+        self._send(P.highpass_channels_frame(mask, freq))
         if slope is not None:
-            c.hp_slope = slope
-            self._send(P.highpass_slope_frame(ch, slope))
+            slope = int(slope)
+            for ch in channels:
+                self.state.channels[ch - 1].hp_slope = slope
+            self._send(P.highpass_slope_channels_frame(mask, slope))
+
+    def set_lowpass_on(self, channels: Sequence[int], freq: int, slope: Optional[int] = None) -> None:
+        """Write one low-pass to every listed channel. Frequency and slope are one frame each."""
+        if not channels:
+            return
+        freq = int(freq)
+        mask = P.ch_mask(*channels)
+        for ch in channels:
+            self.state.channels[ch - 1].lp_freq = freq
+        self._send(P.lowpass_channels_frame(mask, freq))
+        if slope is not None:
+            slope = int(slope)
+            for ch in channels:
+                self.state.channels[ch - 1].lp_slope = slope
+            self._send(P.lowpass_slope_channels_frame(mask, slope))
+
+    def set_highpass(self, ch: int, freq: int, slope: Optional[int] = None) -> None:
+        self.set_highpass_on([ch], freq, slope)
 
     def set_lowpass(self, ch: int, freq: int, slope: Optional[int] = None) -> None:
-        c = self.state.channels[ch - 1]
-        c.lp_freq = freq
-        self._send(P.lowpass_frame(ch, freq))
-        if slope is not None:
-            c.lp_slope = slope
-            self._send(P.lowpass_slope_frame(ch, slope))
+        self.set_lowpass_on([ch], freq, slope)
 
     def set_eq_band_on(self, channels: Sequence[int], band: int, freq: float, gain_db: float, q: float) -> None:
         """Write one band to every listed channel in a single frame (channel mask)."""

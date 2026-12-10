@@ -415,19 +415,35 @@ def delay_frame(ch: int, raw: int) -> bytes:
 
 
 def highpass_frame(ch: int, freq: int) -> bytes:
-    return build_frame(Cmd.HIGHPASS_FREQ, bytes([ch_mask(ch)]) + u16(eq_freq_clamp(freq)))
+    return highpass_channels_frame(ch_mask(ch), freq)
 
 
 def lowpass_frame(ch: int, freq: int) -> bytes:
-    return build_frame(Cmd.LOWPASS_FREQ, bytes([ch_mask(ch)]) + u16(eq_freq_clamp(freq)))
+    return lowpass_channels_frame(ch_mask(ch), freq)
+
+
+def highpass_channels_frame(mask: int, freq: int) -> bytes:
+    return build_frame(Cmd.HIGHPASS_FREQ, bytes([mask & 0xFF]) + u16(eq_freq_clamp(freq)))
+
+
+def lowpass_channels_frame(mask: int, freq: int) -> bytes:
+    return build_frame(Cmd.LOWPASS_FREQ, bytes([mask & 0xFF]) + u16(eq_freq_clamp(freq)))
 
 
 def highpass_slope_frame(ch: int, slope_db: int) -> bytes:
-    return three(Cmd.HIGHPASS_SLOPE, ch, 0, slope_to_index(slope_db))
+    return highpass_slope_channels_frame(ch_mask(ch), slope_db)
 
 
 def lowpass_slope_frame(ch: int, slope_db: int) -> bytes:
-    return three(Cmd.LOWPASS_SLOPE, ch, 0, slope_to_index(slope_db))
+    return lowpass_slope_channels_frame(ch_mask(ch), slope_db)
+
+
+def highpass_slope_channels_frame(mask: int, slope_db: int) -> bytes:
+    return build_frame(Cmd.HIGHPASS_SLOPE, [mask & 0xFF, 0, slope_to_index(slope_db)])
+
+
+def lowpass_slope_channels_frame(mask: int, slope_db: int) -> bytes:
+    return build_frame(Cmd.LOWPASS_SLOPE, [mask & 0xFF, 0, slope_to_index(slope_db)])
 
 
 def filter_mode_frame(ch: int, mode: int) -> bytes:

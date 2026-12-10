@@ -3,7 +3,7 @@
 The DSP protocol has no per-channel name, type, or location, so the app used
 to show the built-in 3-way layout again on every launch. A profile keeps
 those eight names, types, and locations on this computer, plus which channel
-pairs share an EQ and the names of the mixer inputs. It is not a tune:
+pairs share an EQ and crossover and the names of the mixer inputs. It is not a tune:
 levels, EQ, crossovers and the rest still live on the DSP and in tune files.
 
 One computer and one USB cable tune more than one vehicle, so a profile is
@@ -315,7 +315,7 @@ class ProfileStore:
         return cleaned
 
     def set_eq_link(self, pair: int, linked: bool) -> None:
-        """Remember whether EQ edits on channel pair 0..3 (CH1+2, …) write both channels."""
+        """Remember whether EQ and crossover edits on channel pair 0..3 (CH1+2, …) write both channels."""
         if not 0 <= pair < EQ_PAIRS:
             raise ValueError(pair)
         self.active().eq_links[pair] = bool(linked)

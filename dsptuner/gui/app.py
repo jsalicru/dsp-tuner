@@ -20,6 +20,8 @@ from ..autotune import AutoTuner, TuneResult
 from ..device import ROLES, DspDevice, DspState, EqBand
 from ..dspmath import channel_response, db, fractional_octave_smooth, log_freqs
 from ..measure import AudioSession, MicCalibration, list_audio_devices
+from ..profiles import (CHANNEL_NAME_MAX, PROFILE_NAME_MAX, ProfileStore, clean_channel_name,
+                        clean_profile_name, config_dir)
 from ..simulator import SimulatedDsp, VirtualCar
 from ..transport import Link, SerialTransport, TrafficLog, list_ports
 from . import theme as T
@@ -114,6 +116,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sim: Optional[SimulatedDsp] = None
         self.car = VirtualCar()
         self.offline_state = DspState()
+        self.profiles = ProfileStore.open(config_dir())
+        self.profiles.apply_to(self.offline_state)
         self.result: Optional[TuneResult] = None
         self.audio: Optional[AudioSession] = None
         self.mic_cal: Optional[MicCalibration] = None
@@ -128,6 +132,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._last_port = ""
         self._refresh_timer = QtCore.QTimer(self, singleShot=True, interval=120, timeout=self.refresh_all)
         self._build()
+        self._reload_cars()
+        if self.profiles.replaced_unreadable:
+            self.log("Car profiles could not be read, so they were reset to a new \"My car\" profile.")
         self.refresh_ports()
         self.select_channel(1)
         self.show_page(self.WELCOME)
@@ -179,7 +186,21 @@ class MainWindow(QtWidgets.QMainWindow):
             self.nav.addButton(b, i); h.addWidget(b)
         self.nav.button(0).setChecked(True)
         h.addStretch(1)
-        self.port_box = QtWidgets.QComboBox(); self.port_box.setMinimumWidth(300)
+        car_lab = QtWidgets.QLabel("CAR"); car_lab.setObjectName("section")
+        self.car_header = QtWidgets.QComboBox()
+        self.car_header.setMinimumContentsLength(12)
+        self.car_header.setMaximumWidth(200)
+        self.car_header.setSizeAdjustPolicy(
+            QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.car_header.setToolTip("Channel names and speaker types for this car")
+        self.car_header.activated.connect(self._car_chosen)
+        h.addWidget(car_lab); h.addWidget(self.car_header); h.addSpacing(12)
+        self.port_box = QtWidgets.QComboBox()
+        self.port_box.setMinimumContentsLength(22)
+        self.port_box.setMinimumWidth(260)
+        self.port_box.setMaximumWidth(320)
+        self.port_box.setSizeAdjustPolicy(
+            QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.btn_rescan = QtWidgets.QPushButton("↻"); self.btn_rescan.setToolTip("Look for the DSP again")
         self.btn_connect = QtWidgets.QPushButton("Connect"); self.btn_connect.setObjectName("primary")
         self.conn_dot = QtWidgets.QLabel("●"); self.conn_dot.setStyleSheet(f"color:{T.BAD}; font-size:16px")
@@ -222,6 +243,7 @@ class MainWindow(QtWidgets.QMainWindow):
         sub.setObjectName("muted"); sub.setStyleSheet("font-size:15px")
         col.addWidget(hi, 0, QtCore.Qt.AlignHCenter); col.addWidget(sub, 0, QtCore.Qt.AlignHCenter)
         col.addSpacing(18)
+        col.addWidget(self._build_car_card())
         # connection card
         card = QtWidgets.QFrame(); card.setObjectName("panel")
         ch = QtWidgets.QHBoxLayout(card); ch.setContentsMargins(22, 18, 22, 18); ch.setSpacing(14)
@@ -285,6 +307,108 @@ class MainWindow(QtWidgets.QMainWindow):
         self.port_box.setCurrentIndex(self.port_box.findData("__sim__"))
         self.toggle_connect()
 
+    def _build_car_card(self):
+        card = QtWidgets.QFrame(); card.setObjectName("panel")
+        lay = QtWidgets.QVBoxLayout(card); lay.setContentsMargins(22, 18, 22, 18); lay.setSpacing(8)
+        title = QtWidgets.QLabel("CAR"); title.setObjectName("section")
+        hint = QtWidgets.QLabel("Names and speaker types for this car. Saved on this computer, one profile per vehicle.")
+        hint.setObjectName("muted"); hint.setWordWrap(True)
+        row = QtWidgets.QHBoxLayout(); row.setSpacing(8)
+        self.car_box = QtWidgets.QComboBox(); self.car_box.setMinimumWidth(220)
+        self.car_box.activated.connect(self._car_chosen)
+        row.addWidget(self.car_box, 1)
+        for label, slot in (("New", self._new_car), ("Rename", self._rename_car), ("Delete", self._delete_car)):
+            button = QtWidgets.QPushButton(label)
+            button.clicked.connect(slot)
+            row.addWidget(button)
+        lay.addWidget(title); lay.addWidget(hint); lay.addLayout(row)
+        return card
+
+    def _reload_cars(self):
+        active = self.profiles.active()
+        for box in (self.car_header, self.car_box):
+            box.blockSignals(True)
+            box.clear()
+            for profile in self.profiles.profiles:
+                box.addItem(profile.name, profile.id)
+            index = box.findData(active.id)
+            if index >= 0:
+                box.setCurrentIndex(index)
+            box.blockSignals(False)
+        self.setWindowTitle(f"{APP_NAME} — {active.name}")
+
+    def _car_chosen(self, index: int):
+        box = self.sender()
+        if box is None:
+            return
+        pid = box.itemData(index)
+        if not pid or pid == self.profiles.active().id:
+            return
+        self.profiles.select(pid)
+        self.profiles.apply_to(self.state)
+        self._reload_cars()
+        self.refresh_all()
+        self.log(f"Car profile \"{self.profiles.active().name}\"")
+
+    def _ask_car_name(self, label: str, current: str) -> Optional[str]:
+        dlg = QtWidgets.QInputDialog(self)
+        dlg.setWindowTitle(APP_NAME)
+        dlg.setLabelText(label)
+        dlg.setTextValue(current)
+        field = dlg.findChild(QtWidgets.QLineEdit)
+        if field:
+            field.setMaxLength(PROFILE_NAME_MAX)
+            field.selectAll()
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        name = clean_profile_name(dlg.textValue())
+        if not name:
+            QtWidgets.QMessageBox.information(self, APP_NAME, "Enter a name for this car.")
+            return None
+        return name
+
+    def _new_car(self):
+        name = self._ask_car_name("Name this car. It starts from the standard front 3-way layout.", "")
+        if name is None:
+            return
+        if self.profiles.name_taken(name):
+            QtWidgets.QMessageBox.information(self, APP_NAME, "A car with that name already exists.")
+            return
+        self.profiles.create(name)
+        self.profiles.apply_to(self.state)
+        self._reload_cars()
+        self.refresh_all()
+        self.log(f"Car profile \"{name}\"")
+
+    def _rename_car(self):
+        current = self.profiles.active()
+        name = self._ask_car_name("Rename this car:", current.name)
+        if name is None or name == current.name:
+            return
+        if self.profiles.name_taken(name):
+            QtWidgets.QMessageBox.information(self, APP_NAME, "A car with that name already exists.")
+            return
+        self.profiles.rename(name)
+        self._reload_cars()
+        self.log(f"Renamed the car profile to \"{name}\"")
+
+    def _delete_car(self):
+        current = self.profiles.active()
+        if len(self.profiles.profiles) <= 1:
+            QtWidgets.QMessageBox.information(
+                self, APP_NAME, "This is the only car profile. Rename it instead of deleting it.")
+            return
+        if QtWidgets.QMessageBox.question(
+                self, APP_NAME,
+                f"Delete \"{current.name}\" from this computer?\n\nThe DSP is left as it is."
+        ) != QtWidgets.QMessageBox.Yes:
+            return
+        self.profiles.delete_active()
+        self.profiles.apply_to(self.state)
+        self._reload_cars()
+        self.refresh_all()
+        self.log(f"Deleted car profile \"{current.name}\"")
+
     def _build_tune_page(self):
         w = QtWidgets.QWidget()
         g = QtWidgets.QGridLayout(w); g.setContentsMargins(0, 0, 0, 0); g.setSpacing(10)
@@ -320,7 +444,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # right: selected channel
         f = QtWidgets.QFormLayout(); f.setLabelAlignment(QtCore.Qt.AlignRight); f.setVerticalSpacing(8)
-        self.c_name = QtWidgets.QLineEdit()
+        self.c_name = QtWidgets.QLineEdit(); self.c_name.setMaxLength(CHANNEL_NAME_MAX)
         self.c_role = QtWidgets.QComboBox(); self.c_role.addItems(ROLES)
         self.c_level = QtWidgets.QDoubleSpinBox(); self.c_level.setRange(-40, 12); self.c_level.setSingleStep(0.5); self.c_level.setSuffix(" dB")
         self.c_delay = QtWidgets.QDoubleSpinBox(); self.c_delay.setRange(0, P.DELAY_RAW_MAX * P.DELAY_S_PER_RAW * 1000)
@@ -700,6 +824,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def toggle_connect(self):
         if self.device:
             self.device.close(); self.device = None; self.sim = None
+            self.profiles.apply_to(self.offline_state)
             self._set_conn("Offline", False); self.btn_connect.setText("Connect")
             self.log("Disconnected"); self.refresh_all()
             self.refresh_ports(); self.show_page(self.WELCOME)
@@ -751,6 +876,8 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.critical(self, APP_NAME, f"Could not open the port:\n{exc}{hint}")
             return
         self.device = dev
+        self.profiles.apply_to(dev.state)
+        dev.link.traffic.note(f"car profile: {self.profiles.active().name}")
         self._set_conn("Simulator" if self.sim else "Connected", True)
         self.btn_connect.setText("Disconnect")
         if dev.link.mcu_type is not None:
@@ -758,6 +885,7 @@ class MainWindow(QtWidgets.QMainWindow):
                      "Reading its settings; nothing is changed on the DSP.")
         else:
             self.log("Connected. Reading settings from the DSP.")
+        self.log(f"Channel names from car profile \"{self.profiles.active().name}\".")
         if self.pages.currentIndex() == self.WELCOME:
             self.show_page(0)
         self._traffic_timer = QtCore.QTimer(self, interval=500, timeout=self._update_traffic); self._traffic_timer.start()
@@ -875,9 +1003,10 @@ class MainWindow(QtWidgets.QMainWindow):
         c = self.state.channels[ch - 1]
         d = self.device
         if what == "name":
-            c.name = value
+            c.name = clean_channel_name(str(value), c.name)
+            self.c_name.setText(c.name)
         elif what == "role":
-            c.role = value
+            c.role = value if value in ROLES else c.role
         elif what == "level":
             d.set_level(ch, value) if d else setattr(c, "level_db", value)
         elif what == "mute":
@@ -901,6 +1030,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 c.lp_slope = int(value)
             if d:
                 d.set_lowpass(ch, c.lp_freq, c.lp_slope)
+        if what in ("name", "role"):
+            self.profiles.capture(self.state)
         self.refresh_all()
 
     def _set_band(self, i, freq=None, gain=None, q=None):
@@ -982,6 +1113,7 @@ class MainWindow(QtWidgets.QMainWindow):
                f"App version: {__version__}",
                f"Computer: {sys.platform}, Python {sys.version.split()[0]}",
                f"Port: {self._last_port or 'never connected'}",
+               f"Car profile: {self.profiles.active().name}",
                f"Connected now: {'yes' if self.device else 'no'}"]
         dev = self.device
         if dev:

@@ -17,7 +17,7 @@ from .. import __version__
 from .. import protocol as P
 from ..autoeq import PRESET_TARGETS, FitOptions, TargetCurve
 from ..autotune import AutoTuner, TuneResult
-from ..device import ROLES, DspDevice, DspState, EqBand
+from ..device import LOCATION_IDS, LOCATIONS, ROLES, DspDevice, DspState, EqBand
 from ..dspmath import channel_response, db, fractional_octave_smooth, log_freqs
 from ..measure import AudioSession, MicCalibration, list_audio_devices
 from ..profiles import (CHANNEL_NAME_MAX, PROFILE_NAME_MAX, ProfileStore, clean_channel_name,
@@ -192,7 +192,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.car_header.setMaximumWidth(200)
         self.car_header.setSizeAdjustPolicy(
             QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.car_header.setToolTip("Channel names and speaker types for this car")
+        self.car_header.setToolTip("Channel names, types, and locations for this car")
         self.car_header.activated.connect(self._car_chosen)
         h.addWidget(car_lab); h.addWidget(self.car_header); h.addSpacing(12)
         self.port_box = QtWidgets.QComboBox()
@@ -311,7 +311,8 @@ class MainWindow(QtWidgets.QMainWindow):
         card = QtWidgets.QFrame(); card.setObjectName("panel")
         lay = QtWidgets.QVBoxLayout(card); lay.setContentsMargins(22, 18, 22, 18); lay.setSpacing(8)
         title = QtWidgets.QLabel("CAR"); title.setObjectName("section")
-        hint = QtWidgets.QLabel("Names and speaker types for this car. Saved on this computer, one profile per vehicle.")
+        hint = QtWidgets.QLabel(
+            "Names, speaker types, and locations for this car. Saved on this computer, one profile per vehicle.")
         hint.setObjectName("muted"); hint.setWordWrap(True)
         row = QtWidgets.QHBoxLayout(); row.setSpacing(8)
         self.car_box = QtWidgets.QComboBox(); self.car_box.setMinimumWidth(220)
@@ -444,8 +445,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # right: selected channel
         f = QtWidgets.QFormLayout(); f.setLabelAlignment(QtCore.Qt.AlignRight); f.setVerticalSpacing(8)
+        self.channel_form = f
         self.c_name = QtWidgets.QLineEdit(); self.c_name.setMaxLength(CHANNEL_NAME_MAX)
         self.c_role = QtWidgets.QComboBox(); self.c_role.addItems(ROLES)
+        self.c_location = QtWidgets.QComboBox()
+        for loc, label in LOCATIONS:
+            self.c_location.addItem(label, loc)
         self.c_level = QtWidgets.QDoubleSpinBox(); self.c_level.setRange(-40, 12); self.c_level.setSingleStep(0.5); self.c_level.setSuffix(" dB")
         self.c_delay = QtWidgets.QDoubleSpinBox(); self.c_delay.setRange(0, P.DELAY_RAW_MAX * P.DELAY_S_PER_RAW * 1000)
         self.c_delay.setDecimals(2); self.c_delay.setSingleStep(0.05); self.c_delay.setSuffix(" ms")
@@ -457,14 +462,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.c_mute = QtWidgets.QPushButton("Mute"); self.c_mute.setObjectName("toggle"); self.c_mute.setCheckable(True)
         self.c_phase = QtWidgets.QPushButton("Invert Ø"); self.c_phase.setObjectName("toggle"); self.c_phase.setCheckable(True)
         tog = QtWidgets.QHBoxLayout(); tog.addWidget(self.c_mute); tog.addWidget(self.c_phase)
-        f.addRow("Name", self.c_name); f.addRow("Speaker", self.c_role); f.addRow("Level", self.c_level)
+        f.addRow("Name", self.c_name); f.addRow("Type", self.c_role); f.addRow("Location", self.c_location)
+        f.addRow("Level", self.c_level)
         f.addRow("", tog); f.addRow("Delay", self.c_delay); f.addRow("", self.c_delay_cm)
         sec = QtWidgets.QLabel("CROSSOVER"); sec.setObjectName("section"); f.addRow(sec)
         f.addRow("High-pass", self.c_hp); f.addRow("", self.c_hps); f.addRow("Low-pass", self.c_lp); f.addRow("", self.c_lps)
-        right = panel(f, title="Channel", stretch=True); right.setFixedWidth(270)
+        right = panel(f, title="Channel", stretch=True); right.setFixedWidth(290)
         g.addWidget(right, 0, 2, 2, 1)
         self.c_name.editingFinished.connect(lambda: self._edit("name", self.c_name.text()))
         self.c_role.activated.connect(lambda _: self._edit("role", self.c_role.currentText()))
+        self.c_location.activated.connect(lambda i: self._edit("location", self.c_location.itemData(i)))
         self.c_level.editingFinished.connect(lambda: self._edit("level", self.c_level.value()))
         self.c_delay.editingFinished.connect(lambda: self._edit("delay", self.c_delay.value()))
         self.c_hp.editingFinished.connect(lambda: self._edit("hp", self.c_hp.value()))
@@ -937,6 +944,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.c_name.hasFocus():
             self.c_name.setText(c.name)
         self.c_role.setCurrentText(c.role)
+        loc = self.c_location.findData(c.location)
+        self.c_location.setCurrentIndex(loc if loc >= 0 else 0)
+        self.channel_form.setRowVisible(self.c_location, c.role != "unused")
         for wid, val in ((self.c_level, c.level_db), (self.c_delay, c.delay_ms), (self.c_hp, c.hp_freq), (self.c_lp, c.lp_freq)):
             if not wid.hasFocus():
                 wid.setValue(val)
@@ -1007,6 +1017,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.c_name.setText(c.name)
         elif what == "role":
             c.role = value if value in ROLES else c.role
+        elif what == "location":
+            if value in LOCATION_IDS:
+                c.location = value
         elif what == "level":
             d.set_level(ch, value) if d else setattr(c, "level_db", value)
         elif what == "mute":
@@ -1030,7 +1043,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 c.lp_slope = int(value)
             if d:
                 d.set_lowpass(ch, c.lp_freq, c.lp_slope)
-        if what in ("name", "role"):
+        if what in ("name", "role", "location"):
             self.profiles.capture(self.state)
         self.refresh_all()
 

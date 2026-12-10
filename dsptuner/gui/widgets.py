@@ -6,7 +6,6 @@ from typing import List, Optional
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .. import protocol as P
-from ..autotune import side_of
 from . import theme as T
 
 
@@ -21,13 +20,13 @@ class CarView(QtWidgets.QWidget):
     """Top-down cabin sketch with a dot for each output. Click a dot to select it."""
     selected = QtCore.Signal(int)
 
-    # (x, y) as fractions of the car body, by role and side
+    # (x, y) as fractions of the car body. Front is toward the top.
     POS = {
-        ("tweeter", "L"): (0.16, 0.30), ("tweeter", "R"): (0.84, 0.30),
-        ("midrange", "L"): (0.10, 0.42), ("midrange", "R"): (0.90, 0.42),
-        ("woofer", "L"): (0.10, 0.52), ("woofer", "R"): (0.90, 0.52),
-        ("full", "L"): (0.10, 0.70), ("full", "R"): (0.90, 0.70),
-        ("sub", "L"): (0.36, 0.90), ("sub", "R"): (0.64, 0.90), ("sub", "C"): (0.50, 0.90),
+        "dash-l": (0.22, 0.26), "dash-c": (0.50, 0.22), "dash-r": (0.78, 0.26),
+        "front-door-l": (0.10, 0.44), "front-door-r": (0.90, 0.44),
+        "rear-door-l": (0.10, 0.64), "rear-door-r": (0.90, 0.64),
+        "rear-deck-l": (0.30, 0.80), "rear-deck-c": (0.50, 0.80), "rear-deck-r": (0.70, 0.80),
+        "trunk-l": (0.32, 0.93), "trunk-c": (0.50, 0.93), "trunk-r": (0.68, 0.93),
     }
 
     def __init__(self):
@@ -52,17 +51,10 @@ class CarView(QtWidgets.QWidget):
         for i, c in enumerate(self.channels, start=1):
             if c.role == "unused":
                 continue
-            side = side_of(c.name)
-            if c.role == "sub":
-                n = used.get("sub", 0); used["sub"] = n + 1
-                out[i] = (0.38 + 0.24 * (n % 2), 0.91 - 0.06 * (n // 2))
-                continue
-            key = (c.role, side if side != "C" or c.role == "sub" else "L")
-            if key not in self.POS:
-                key = ("full", "L" if i % 2 else "R")
-            x, y = self.POS[key]
-            n = used.get(key, 0)
-            used[key] = n + 1
+            x, y = self.POS.get(c.location, (0.50, 0.50))
+            n = used.get(c.location, 0)
+            used[c.location] = n + 1
+            # A second speaker in the same spot steps inward, toward the middle of the car.
             out[i] = (x + (0.07 if x < 0.5 else -0.07) * n, y + 0.05 * n)
         return out
 

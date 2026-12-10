@@ -176,7 +176,7 @@ _SLOT_CMDS = (P.Cmd.REQUEST_PARAMETERS, P.Cmd.CUR_SCENE, P.Cmd.SCENE_NAME,
 class DspDevice:
     """Talks to a DSP over a Link and keeps DspState in sync."""
 
-    ACK_TIMEOUT_S = 3.0
+    ACK_TIMEOUT_S = None   # None: the vendor DLL's per-command timeouts (transport.ACK_TIMEOUTS_S)
 
     PACE_S = 0.02   # the vendor app spaces commands; the MCU is slow
 
@@ -185,6 +185,8 @@ class DspDevice:
         self.link = link
         self.on_change = on_change
         self.unknown_frames: List[P.Frame] = []
+        self.amp_status: Optional[bytes] = None
+        self._downloading = False
         self._lock = threading.Lock()
         self._pending: Dict[tuple, List[float]] = {}
         # On-device preset slots
@@ -196,7 +198,6 @@ class DspDevice:
         self.params_complete = False
         self._ready = threading.Event()
         self._page_retry = 0
-        self._acks: Dict[int, threading.Event] = {}
         self._reload_after_recall = False
         link.on_frame = self._on_frame
 
@@ -212,6 +213,12 @@ class DspDevice:
         return (cmd, b"")
 
     def _on_frame(self, f: P.Frame) -> None:
+        if f.cmd in P.CHATTY_CMDS or f.cmd in (P.Cmd.MCU_VERSION, P.Cmd.CONNECT, P.Cmd.LINK_COMPLETE):
+            if f.cmd == P.Cmd.MCU_VERSION and len(f.data) >= 2:
+                self.state.mcu_version = (f.data[0] << 8) | f.data[1]
+            elif f.cmd == P.Cmd.AMP_STATUS:
+                self.amp_status = bytes(f.data)
+            return   # link housekeeping and status chatter, not settings
         if f.cmd in _SLOT_CMDS:
             self._on_slot_frame(f)
             if self.on_change:
@@ -240,7 +247,34 @@ class DspDevice:
         self.params_complete = False
         self._ready.clear()
         self._page_retry = 0
-        return self.link.handshake(progress=progress)
+        ok = self.link.handshake(progress=progress)
+        self._downloading = ok
+        t = self.link.mcu_type
+        if t is not None:
+            self.link.traffic.note(f"model: {P.model_name(t)}, firmware {self.link.mcu_version}")
+            if t in P.SIX_CHANNEL_TYPES:
+                self.link.traffic.note("warning: the vendor app treats this model as 6-channel; "
+                                       "DSP Tuner has only been worked out for 8-channel units")
+        return ok
+
+    def describe(self) -> List[str]:
+        """Plain-text facts for the support log."""
+        out = []
+        if self.link.mcu_type is not None:
+            out.append(f"DSP model: {P.model_name(self.link.mcu_type)} (type {self.link.mcu_type}), "
+                       f"firmware {self.link.mcu_version}")
+        if self.amp_status and len(self.amp_status) >= 3:
+            a = self.amp_status
+            out.append(f"Amp status raw: {a.hex(' ')} (guess: supply {a[0] / 10:.1f} V, "
+                       f"temperature {a[2] - 256 if a[2] > 127 else a[2]} C)")
+        out.append(f"Status frames from the DSP: {self.link.heartbeats}, "
+                   f"last frame {time.monotonic() - self.link.last_rx:.1f} s ago")
+        out.append(f"Commands the DSP did not confirm in a row: {self.link.unacked_in_a_row}")
+        if self.unknown_frames:
+            from collections import Counter
+            counts = Counter(f.name() for f in self.unknown_frames)
+            out.append("Frames not yet understood: " + ", ".join(f"{k} x{v}" for k, v in counts.most_common()))
+        return out
 
     def wait_ready(self, timeout: float = 5.0) -> bool:
         """Wait until the settings download has finished (all 4 pages).
@@ -268,6 +302,7 @@ class DspDevice:
                     self.link.send(P.request_parameters_frame(page + 1), pace=self.PACE_S)
                 else:
                     self.params_complete = True
+                    self._downloading = False
                     self._ready.set()
             return
         if c == P.Cmd.CUR_SCENE and len(d) >= 2:
@@ -291,30 +326,40 @@ class DspDevice:
                     # settings by itself; ask for them too so the screen matches.
                     self._reload_after_recall = False
                     self.refresh()
-            ev = self._acks.get(c)
-            if ev is not None:
-                ev.set()
+
+    def _writes_allowed(self, what) -> bool:
+        """The vendor DLL refuses every write until the settings download has
+        finished; so do we, which also keeps the first connect read-only."""
+        if self.params_complete:
+            return True
+        self.link.traffic.note(f"held back {what}: the settings download has not finished")
+        return False
 
     def _send_and_wait(self, raw: bytes, ack_cmd: int, timeout: Optional[float]) -> bool:
-        ev = threading.Event()
-        self._acks[ack_cmd] = ev
-        try:
-            self.link.send(raw, pace=self.PACE_S)
-            return ev.wait(self.ACK_TIMEOUT_S if timeout is None else timeout)
-        finally:
-            self._acks.pop(ack_cmd, None)
+        # Preset actions run off the UI thread, so they may wait for a re-read
+        # (e.g. the one after a recall) to finish instead of being refused.
+        if not self.params_complete and self._downloading:
+            self._ready.wait(15.0)
+        if not self._writes_allowed(", ".join(str(f) for f in P.iter_frames(raw))):
+            return False
+        t = self.ACK_TIMEOUT_S if timeout is None else timeout
+        job = self.link.submit(raw, ack_timeout=t)
+        wait = None if t is None else 2 * t + 1.0
+        return job.wait(wait if wait is not None else 2 * 15.0 + 1.0)
 
     def slots(self) -> List[PresetSlot]:
         return [PresetSlot(n, P.slot_used(self.slot_map, n), self.slot_names.get(n, ""), self.active_slot == n)
                 for n in range(1, self.num_slots + 1)]
 
     def _write_slot_map(self) -> None:
-        self.link.send(P.slot_map_frame(self.slot_map), pace=self.PACE_S)
+        self.link.submit(P.slot_map_frame(self.slot_map))
 
     def rename_slot(self, slot: int, name: str) -> None:
         name = P.clean_preset_name(name)
+        if not self._writes_allowed(f"rename of slot {slot}"):
+            return
         self.slot_names[slot] = name
-        self.link.send(P.preset_name_frame(slot, name), pace=self.PACE_S)
+        self.link.submit(P.preset_name_frame(slot, name))
 
     def save_slot(self, slot: int, name: Optional[str] = None, timeout: Optional[float] = None) -> bool:
         """Store the DSP's live settings in a slot. True once the DSP confirms.
@@ -350,11 +395,15 @@ class DspDevice:
         return True
 
     def _send(self, raw: bytes) -> None:
+        frames = list(P.iter_frames(raw))
+        if not self._writes_allowed(", ".join(str(f) for f in frames)):
+            return
         now = time.monotonic()
         with self._lock:
-            for f in P.iter_frames(raw):
+            for f in frames:
                 self._pending.setdefault(self._key(f.cmd, f.data), []).append(now)
-        self.link.send(raw, pace=self.PACE_S)
+        for f in frames:
+            self.link.submit(P.build_frame(f.cmd, f.data, f.hi), key=self._key(f.cmd, f.data))
 
     # Setters update local state first, then the DSP.
     def set_main_volume(self, db: float) -> None:
@@ -419,6 +468,7 @@ class DspDevice:
     def refresh(self) -> None:
         """Read everything from the DSP again (all pages, slot list included)."""
         self.params_complete = False
+        self._downloading = True
         self._ready.clear()
         self._page_retry = 0
         with self._lock:

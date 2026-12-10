@@ -180,8 +180,40 @@ class TrafficLog:
             self._fh.close()
 
 
+# How long the vendor DLL waits for the DSP to echo a command before re-sending
+# it (CSerial::WritePort in XiongQiDSPToolDll.dll). Everything else: 1 s.
+ACK_TIMEOUTS_S = {P.Cmd.MANAGER_PRESET: 12.0, P.Cmd.SAVE_PRESET: 8.0, P.Cmd.DELETE_PRESET: 8.0,
+                  P.Cmd.UPLOAD_PRESET: 8.0, P.Cmd.REQUEST_PARAMETERS: 8.0, P.Cmd.RESET_TO_FACTORY: 15.0,
+                  P.Cmd.SPEAKER_ASSIGN: 3.0}
+# The vendor mixer window waits 350 ms between mix commands.
+MIN_GAP_S = {P.Cmd.ANALOG_MIX: 0.35, P.Cmd.DIGITAL_MIX: 0.35}
+
+
+class TxJob:
+    """One queued command. ``wait()`` returns True once the DSP echoed it."""
+
+    def __init__(self, raw: bytes, ack_timeout: Optional[float], key=None):
+        self.raw = raw
+        frames = list(P.iter_frames(raw))
+        self.frame = frames[0] if frames else None
+        self.ack_timeout = ack_timeout
+        self.key = key
+        self.acked = False
+        self.done = threading.Event()
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        self.done.wait(timeout)
+        return self.acked
+
+
 class Link:
-    """Owns a transport, runs a reader thread, parses frames and delivers them."""
+    """Owns a transport, runs a reader thread, parses frames and delivers them.
+
+    Commands that change the DSP go through ``submit``: one at a time, each
+    waiting for the DSP's echo like the vendor DLL does (it keeps exactly one
+    command pending, matches the echo on command + first two data bytes and
+    re-sends once the timeout above passes).
+    """
 
     def __init__(self, transport: Transport, on_frame: Optional[Callable[[P.Frame], None]] = None,
                  traffic: Optional[TrafficLog] = None):
@@ -192,9 +224,23 @@ class Link:
         self._frames: "queue.Queue[P.Frame]" = queue.Queue()
         self._stop = threading.Event()
         self._seen_frame = False
+        self._last_chatty: dict = {}
+        self._chatty_repeats: dict = {}
+        self.mcu_type: Optional[int] = None
+        self.mcu_version: Optional[int] = None
         self._lock = threading.Lock()
+        self.last_rx = time.monotonic()
+        self.heartbeats = 0
+        self.unacked_in_a_row = 0
+        self._expect = None
+        self._ack_event = threading.Event()
+        self._txq: "queue.Queue[TxJob]" = queue.Queue()
+        self._queued: dict = {}
+        self._qlock = threading.Lock()
         self._thread = threading.Thread(target=self._run, name="dsp-reader", daemon=True)
         self._thread.start()
+        self._tx_thread = threading.Thread(target=self._tx_run, name="dsp-writer", daemon=True)
+        self._tx_thread.start()
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -218,8 +264,22 @@ class Link:
                 self.traffic.note(f"{self._parser.bad_checksums - bad} frame(s) with a bad checksum dropped")
             if frames:
                 self._seen_frame = True
+                self.last_rx = time.monotonic()
             for frame in frames:
-                self.traffic.add("RX", P.build_frame(frame.cmd, frame.data, frame.hi, P.RX_HEADER), str(frame))
+                if frame.cmd in P.CHATTY_CMDS and self._last_chatty.get(frame.cmd) == frame.data:
+                    self._chatty_repeats[frame.cmd] = self._chatty_repeats.get(frame.cmd, 0) + 1
+                else:
+                    if frame.cmd in P.CHATTY_CMDS:
+                        self._last_chatty[frame.cmd] = frame.data
+                        n = self._chatty_repeats.pop(frame.cmd, 0)
+                        if n:
+                            self.traffic.note(f"(previous {frame.name()} repeated {n} more times)")
+                    self.traffic.add("RX", P.build_frame(frame.cmd, frame.data, frame.hi, P.RX_HEADER), str(frame))
+                if frame.cmd in P.CHATTY_CMDS:
+                    self.heartbeats += 1
+                exp = self._expect
+                if exp is not None and frame.cmd == exp[0] and bytes(frame.data[:2]) == exp[1]:
+                    self._ack_event.set()
                 self._frames.put(frame)
                 if self.on_frame:
                     try:
@@ -239,7 +299,62 @@ class Link:
             if pace:
                 time.sleep(pace)
 
-    def wait_for(self, cmd: int, timeout: float) -> Optional[P.Frame]:
+    def submit(self, raw: bytes, ack_timeout: Optional[float] = None, key=None) -> TxJob:
+        """Queue a command for the DSP. With ``key``, a still-queued command with
+        the same key is replaced (slider drags send only the latest value)."""
+        job = TxJob(raw, ack_timeout, key)
+        with self._qlock:
+            if key is not None and key in self._queued:
+                old = self._queued[key]
+                old.raw, old.frame = job.raw, job.frame
+                return old
+            if key is not None:
+                self._queued[key] = job
+        self._txq.put(job)
+        return job
+
+    def _tx_run(self) -> None:
+        last_cmd_at: dict = {}
+        while not self._stop.is_set():
+            try:
+                job = self._txq.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            with self._qlock:
+                if job.key is not None:
+                    self._queued.pop(job.key, None)
+            f = job.frame
+            if f is None or not self.alive:
+                job.done.set()
+                continue
+            gap = MIN_GAP_S.get(f.cmd, 0.0) - (time.monotonic() - last_cmd_at.get(f.cmd, 0.0))
+            if gap > 0:
+                time.sleep(gap)
+            timeout = job.ack_timeout if job.ack_timeout is not None else ACK_TIMEOUTS_S.get(f.cmd, 1.0)
+            for attempt in (1, 2):
+                self._ack_event.clear()
+                self._expect = (f.cmd, bytes(f.data[:2]))
+                try:
+                    self.send(job.raw)
+                except Exception as exc:
+                    self.traffic.note(f"write failed: {exc}")
+                    break
+                if self._ack_event.wait(timeout):
+                    job.acked = True
+                    break
+                self.traffic.note(f"no echo for {f} after {timeout:g} s"
+                                  + (", sending it again" if attempt == 1 else ", giving up on it"))
+            self._expect = None
+            last_cmd_at[f.cmd] = time.monotonic()
+            self.unacked_in_a_row = 0 if job.acked else self.unacked_in_a_row + 1
+            if self.unacked_in_a_row == 3:
+                self.traffic.note("the DSP has not confirmed the last 3 commands")
+            job.done.set()
+
+    def idle(self) -> bool:
+        return self._txq.empty() and self._expect is None
+
+    def wait_for(self, cmd, timeout: float) -> Optional[P.Frame]:
         deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
@@ -249,7 +364,7 @@ class Link:
                 f = self._frames.get(timeout=remaining)
             except queue.Empty:
                 return None
-            if f.cmd == cmd:
+            if f.cmd == cmd or (isinstance(cmd, (set, frozenset, tuple)) and f.cmd in cmd):
                 return f
 
     def drain(self) -> None:
@@ -292,16 +407,65 @@ class Link:
                     return False
                 self.drain()
                 self.send(P.connect_frame())
-                f = self.wait_for(P.Cmd.LINK_COMPLETE, timeout)
-                if f is not None:
-                    self.traffic.note(f"DSP answered (link state {f.data[1] if len(f.data) > 1 else '?'})")
-                    self.send(P.request_parameters_frame())
+                if self._finish_link(timeout):
+                    return True
+        if self.mcu_type is not None and self.alive:
+            # The DSP is talking but never confirmed the link. Asking for the
+            # settings is read-only, so try it once and see if pages arrive.
+            self.traffic.note("DSP reported its version but never sent LINK_COMPLETE; "
+                              "trying a settings request anyway")
+            self.drain()
+            self.send(P.request_parameters_frame())
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                try:
+                    f = self._frames.get(timeout=max(0.0, deadline - time.monotonic()))
+                except queue.Empty:
+                    break
+                if f.cmd not in P.CHATTY_CMDS and f.cmd not in (P.Cmd.MCU_VERSION, P.Cmd.CONNECT):
+                    self.traffic.note(f"settings started arriving ({f}); continuing")
                     return True
         self.traffic.note("no LINK_COMPLETE reply to any connect attempt")
         return False
 
+    def _finish_link(self, timeout: float) -> bool:
+        """After CONNECT: follow the DSP through to an open link.
+
+        Firmware seen on a JBL unit echoes CONNECT, then sends MCU_VERSION
+        [type, version]; the vendor DLL then sends LINK_COMPLETE [00 01] and the
+        DSP answers with LINK_COMPLETE. Older firmware may send LINK_COMPLETE
+        straight away. Either way, any LINK_COMPLETE from the DSP opens the link.
+        """
+        deadline = time.monotonic() + timeout
+        sent_link = 0
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            f = self.wait_for({P.Cmd.LINK_COMPLETE, P.Cmd.MCU_VERSION}, remaining)
+            if f is None:
+                return False
+            if f.cmd == P.Cmd.LINK_COMPLETE:
+                self.traffic.note(f"DSP answered (link state {f.data[1] if len(f.data) > 1 else '?'})")
+                self.send(P.request_parameters_frame())
+                return True
+            # MCU_VERSION
+            self.mcu_type = f.data[0] if f.data else None
+            self.mcu_version = f.data[1] if len(f.data) > 1 else None
+            if sent_link < 3:
+                if sent_link == 0:
+                    self.traffic.note(f"DSP type {self.mcu_type}, firmware {self.mcu_version}; "
+                                      "confirming the link like the vendor app")
+                    if self.mcu_type not in (2, 3):
+                        self.traffic.note("note: the vendor app only confirms the link for types 2 and 3")
+                self.send(P.link_complete_frame())
+                sent_link += 1
+                # The DSP answers within ~20 ms; give it a fresh window.
+                deadline = max(deadline, time.monotonic() + timeout)
+
     def close(self) -> None:
         self._stop.set()
         self._thread.join(timeout=1)
+        self._tx_thread.join(timeout=1)
         self.transport.close()
         self.traffic.close()

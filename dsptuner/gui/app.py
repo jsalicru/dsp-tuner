@@ -179,6 +179,10 @@ class MainWindow(QtWidgets.QMainWindow):
         outer = QtWidgets.QVBoxLayout(); outer.setSpacing(8)
         nav_row = QtWidgets.QHBoxLayout(); nav_row.setSpacing(6)
         title = QtWidgets.QLabel("DSP <span style='color:%s'>Tuner</span>" % T.ACCENT); title.setObjectName("title")
+        title.setCursor(QtCore.Qt.PointingHandCursor)
+        title.setToolTip("Back to the start screen")
+        title.installEventFilter(self)
+        self._home_title = title
         nav_row.addWidget(title); nav_row.addSpacing(18)
         self.nav = QtWidgets.QButtonGroup(self); self.nav.setExclusive(True)
         for i, name in ((0, "Tune"), (1, "Mixer"), (self.PRESETS, "Presets"), (2, "Auto-tune"), (3, "Log")):
@@ -227,6 +231,13 @@ class MainWindow(QtWidgets.QMainWindow):
 
     WELCOME = 4
     PRESETS = 5
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "_home_title", None) and event.type() == QtCore.QEvent.MouseButtonRelease:
+            if event.button() == QtCore.Qt.LeftButton:
+                self.show_page(self.WELCOME)
+                return True
+        return super().eventFilter(obj, event)
 
     def show_page(self, i):
         self.pages.setCurrentIndex(i)

@@ -960,7 +960,7 @@ class MainWindow(QtWidgets.QMainWindow):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save preset", "my-tune.json", "Preset (*.json)")
         if path:
             with open(path, "w", encoding="utf-8") as fh:
-                fh.write(self.state.to_json())
+                fh.write(self.state.to_tune_json())
             self.log(f"Saved {os.path.basename(path)}")
 
     def load_preset(self):
@@ -969,6 +969,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         with open(path, encoding="utf-8") as fh:
             st = DspState.from_json(fh.read())
+        st.keep_layout_of(self.state)
         if self.device:
             self.device.state = st
             self.device.push_all()

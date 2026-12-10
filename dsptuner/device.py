@@ -67,12 +67,34 @@ class DspState:
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2)
 
+    def to_tune_json(self) -> str:
+        """Audio settings for a tune file.
+
+        Channel names and speaker roles belong to the car profile, so a tune
+        file leaves them out. Older files that still have them still load.
+        """
+        d = asdict(self)
+        for c in d["channels"]:
+            c.pop("name", None)
+            c.pop("role", None)
+        return json.dumps(d, indent=2)
+
+    def keep_layout_of(self, other: "DspState") -> None:
+        """Copy channel names and roles from other. Audio settings stay."""
+        for dst, src in zip(self.channels, other.channels):
+            dst.name = src.name
+            dst.role = src.role
+
     @staticmethod
     def from_json(text: str) -> "DspState":
         d = json.loads(text)
         chans = []
-        for c in d.pop("channels"):
+        for i, c in enumerate(d.pop("channels")):
             c["eq"] = [EqBand(**b) for b in c["eq"]]
+            if not isinstance(c.get("name"), str) or not c["name"].strip():
+                c["name"] = DEFAULT_NAMES[i] if i < len(DEFAULT_NAMES) else f"CH{i + 1}"
+            if c.get("role") not in ROLES:
+                c["role"] = DEFAULT_ROLES[i] if i < len(DEFAULT_ROLES) else "full"
             chans.append(Channel(**c))
         return DspState(channels=chans, **d)
 

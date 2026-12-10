@@ -236,11 +236,11 @@ class DspDevice:
         if self.on_change:
             self.on_change(f)
 
-    def connect(self) -> bool:
+    def connect(self, progress=None) -> bool:
         self.params_complete = False
         self._ready.clear()
         self._page_retry = 0
-        return self.link.handshake()
+        return self.link.handshake(progress=progress)
 
     def wait_ready(self, timeout: float = 5.0) -> bool:
         """Wait until the settings download has finished (all 4 pages).

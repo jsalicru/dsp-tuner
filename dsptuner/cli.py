@@ -35,8 +35,11 @@ def main(argv=None) -> int:
         print("Could not find the DSP's USB adapter. Pass the port name, e.g. /dev/cu.usbserial-1410 or COM3.")
         return 1
     print(f"Opening {port} at 115200 baud …")
-    dev = DspDevice(Link(SerialTransport(port), traffic=TrafficLog(a.log)))
-    ok = dev.connect()
+    traffic = TrafficLog(a.log)
+    for p in ports:
+        traffic.note(f"port {p.device}: {p.description} [{p.hwid}]")
+    dev = DspDevice(Link(SerialTransport(port), traffic=traffic))
+    ok = dev.connect(progress=print)
     print("Handshake:", "OK" if ok else "no answer")
     end = time.time() + 6.0
     while time.time() < end and not dev.params_complete:

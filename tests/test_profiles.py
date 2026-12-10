@@ -19,7 +19,7 @@ def test_eq_links_default_off_and_round_trip(tmp_path):
     (tmp_path / FILENAME).write_text(json.dumps(raw), encoding="utf-8")
     repaired = ProfileStore.open(tmp_path)
     assert repaired.active().eq_links == [False, False, False, False]
-    assert repaired.active().channels[0].name == "Front L tweeter"
+    assert repaired.active().channels[0].name == "Dash L"
 
 
 def test_input_names_round_trip_and_repair(tmp_path):
@@ -39,7 +39,7 @@ def test_input_names_round_trip_and_repair(tmp_path):
     (tmp_path / FILENAME).write_text(json.dumps(raw), encoding="utf-8")
     repaired = ProfileStore.open(tmp_path)
     assert repaired.active().inputs == [f"Input {i}" for i in range(1, 7)]
-    assert repaired.active().channels[0].name == "Front L tweeter"
+    assert repaired.active().channels[0].name == "Dash L"
 
 
 def test_fresh_store_seeds_my_car(tmp_path):
@@ -73,7 +73,7 @@ def test_profiles_stay_independent_of_each_other_and_of_audio(tmp_path):
 
     store.select(mine)
     store.apply_to(state)
-    assert state.channels[0].name == "Front L tweeter"
+    assert state.channels[0].name == "Dash L"
     assert state.channels[0].location == "dash-l"
     assert state.channels[0].level_db == -6.0
     assert state.channels[0].hp_freq == 80
@@ -123,6 +123,31 @@ def test_unreadable_file_is_replaced(tmp_path):
     again = ProfileStore.open(tmp_path)
     assert not again.replaced_unreadable
     assert again.active().id == store.active().id
+
+
+def test_stock_names_are_the_location_labels(tmp_path):
+    store = ProfileStore.open(tmp_path)
+    assert [c.name for c in store.active().channels] == [
+        "Dash L", "Dash R", "Front door L", "Front door R",
+        "Front door L 2", "Front door R 2", "Trunk L", "Trunk R",
+    ]
+
+
+def test_legacy_stock_names_follow_the_location(tmp_path):
+    store = ProfileStore.open(tmp_path)
+    raw = json.loads((tmp_path / FILENAME).read_text())
+    legacy = ["Front L tweeter", "Front R tweeter", "Front L mid", "Front R mid",
+              "Front L woofer", "Front R woofer", "Sub 1", "Sub 2"]
+    for channel, name in zip(raw["profiles"][0]["channels"], legacy):
+        channel["name"] = name
+    raw["profiles"][0]["channels"][0]["name"] = "Morel in the kick"
+    raw["profiles"][0]["channels"][1]["location"] = "dash-c"
+    (tmp_path / FILENAME).write_text(json.dumps(raw), encoding="utf-8")
+    again = ProfileStore.open(tmp_path)
+    names = [c.name for c in again.active().channels]
+    assert names[0] == "Morel in the kick"
+    assert names[1] == "Front R tweeter"
+    assert names[2:] == ["Front door L", "Front door R", "Front door L 2", "Front door R 2", "Trunk L", "Trunk R"]
 
 
 def test_broken_channel_falls_back_to_the_builtin_layout(tmp_path):

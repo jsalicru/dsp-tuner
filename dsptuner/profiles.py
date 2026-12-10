@@ -21,6 +21,10 @@ from typing import List, Optional, Sequence, Tuple
 from . import protocol as P
 from .device import DEFAULT_LOCATIONS, DEFAULT_NAMES, DEFAULT_ROLES, LOCATION_IDS, ROLES
 
+# Names a stock car was given before they followed the location label.
+_LEGACY_STOCK_NAMES = ("Front L tweeter", "Front R tweeter", "Front L mid", "Front R mid",
+                       "Front L woofer", "Front R woofer", "Sub 1", "Sub 2")
+
 PROFILE_NAME_MAX = 40
 CHANNEL_NAME_MAX = 40
 FILENAME = "car-profiles.json"
@@ -117,6 +121,10 @@ def _parse_channels(raw) -> Tuple[List[ChannelLayout], bool]:
                 location = got_loc
             else:
                 fixed = True
+        if (i < len(_LEGACY_STOCK_NAMES) and name == _LEGACY_STOCK_NAMES[i]
+                and location == fallback_loc and name != fallback_name):
+            name = fallback_name
+            fixed = True
         out.append(ChannelLayout(name, role, location))
     return out, fixed
 

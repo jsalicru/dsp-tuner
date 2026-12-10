@@ -17,7 +17,8 @@ from .. import __version__
 from .. import protocol as P
 from ..autoeq import PRESET_TARGETS, FitOptions, TargetCurve
 from ..autotune import AutoTuner, TuneResult
-from ..device import LOCATION_IDS, LOCATIONS, ROLES, DspDevice, DspState, EqBand
+from ..device import (LOCATION_IDS, LOCATIONS, ROLES, DspDevice, DspState, EqBand,
+                       name_after_move)
 from ..dspmath import channel_response, db, fractional_octave_smooth, log_freqs
 from ..measure import AudioSession, MicCalibration, list_audio_devices
 from ..profiles import (CHANNEL_NAME_MAX, PROFILE_NAME_MAX, ProfileStore, clean_channel_name,
@@ -1087,7 +1088,9 @@ class MainWindow(QtWidgets.QMainWindow):
         elif what == "role":
             c.role = value if value in ROLES else c.role
         elif what == "location":
-            if value in LOCATION_IDS:
+            if value in LOCATION_IDS and value != c.location:
+                others = [other.name for i, other in enumerate(self.state.channels) if i != ch - 1]
+                c.name = name_after_move(c.name, c.location, value, others)
                 c.location = value
         elif what == "level":
             d.set_level(ch, value) if d else setattr(c, "level_db", value)

@@ -7,7 +7,7 @@ import pytest
 from dsptuner import protocol as P
 from dsptuner.autoeq import TargetCurve, fit_eq, to_device_layout
 from dsptuner.autotune import AutoTuner, polarity_chains
-from dsptuner.device import DspDevice, DspState
+from dsptuner.device import DEFAULT_NAMES, DspDevice, DspState, name_after_move
 from dsptuner.dspmath import db, log_freqs, peaking
 from dsptuner.measure import exp_sweep, impulse_response, ir_to_measurement, MicCalibration
 from dsptuner.simulator import SimulatedDsp, VirtualCar
@@ -222,6 +222,13 @@ def test_polarity_chains_keep_front_and_rear_apart():
     assert {7, 8} <= set(rear_l)
 
 
+def test_a_typed_name_stays_when_the_speaker_moves():
+    assert name_after_move("Morel in the kick", "dash-l", "trunk-c", []) == "Morel in the kick"
+    assert name_after_move("Dash L", "dash-l", "rear-deck-c", []) == "Rear deck C"
+    assert name_after_move("Front door L 2", "front-door-l", "trunk-l", ["Trunk L"]) == "Trunk L 2"
+    assert name_after_move("Dash L", "dash-l", "dash-l", []) == "Dash L"
+
+
 def test_tune_file_omits_channel_names_and_roles():
     current = DspState()
     current.channels[0].name = "Kick L"
@@ -247,7 +254,7 @@ def test_tune_file_omits_channel_names_and_roles():
     assert roundtrip.channels[0].location == "front-door-l"
 
     loaded = DspState.from_json(text)
-    assert loaded.channels[0].name == "Front L tweeter"
+    assert loaded.channels[0].name == DEFAULT_NAMES[0]
     assert loaded.channels[0].level_db == -4.5
     loaded.keep_layout_of(current)
     assert loaded.channels[0].name == "Kick L"

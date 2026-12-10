@@ -21,6 +21,52 @@ LOCATIONS = (
     ("trunk-l", "Trunk L"), ("trunk-c", "Trunk C"), ("trunk-r", "Trunk R"),
 )
 LOCATION_IDS = tuple(loc for loc, _label in LOCATIONS)
+_LOCATION_LABELS = dict(LOCATIONS)
+
+
+def location_label(location: str) -> str:
+    return _LOCATION_LABELS.get(location, location)
+
+
+def names_for_locations(locations: Sequence[str]) -> List[str]:
+    """The label of each mounting spot. A second speaker there is 'Front door L 2'."""
+    seen: Dict[str, int] = {}
+    names: List[str] = []
+    for loc in locations:
+        n = seen.get(loc, 0) + 1
+        seen[loc] = n
+        label = location_label(loc)
+        names.append(label if n == 1 else f"{label} {n}")
+    return names
+
+
+def is_generated_name(name: str, location: str) -> bool:
+    """True when `name` is still the label this location would have been given."""
+    label = location_label(location)
+    if name == label:
+        return True
+    prefix = f"{label} "
+    suffix = name[len(prefix):] if name.startswith(prefix) else ""
+    return suffix.isdigit() and int(suffix) >= 2
+
+
+def generated_name(location: str, taken: Sequence[str]) -> str:
+    """The first location label not already used by another channel."""
+    label = location_label(location)
+    used = set(taken)
+    if label not in used:
+        return label
+    n = 2
+    while f"{label} {n}" in used:
+        n += 1
+    return f"{label} {n}"
+
+
+def name_after_move(name: str, old_location: str, new_location: str, taken: Sequence[str]) -> str:
+    """Keep a typed name. A name that is still the old spot's label follows the move."""
+    if new_location == old_location or not is_generated_name(name, old_location):
+        return name
+    return generated_name(new_location, taken)
 
 
 @dataclass
@@ -61,11 +107,10 @@ class Channel:
         return self.delay_raw * P.DELAY_CM_PER_RAW
 
 
-DEFAULT_NAMES = ("Front L tweeter", "Front R tweeter", "Front L mid", "Front R mid",
-                 "Front L woofer", "Front R woofer", "Sub 1", "Sub 2")
 DEFAULT_ROLES = ("tweeter", "tweeter", "midrange", "midrange", "woofer", "woofer", "sub", "sub")
 DEFAULT_LOCATIONS = ("dash-l", "dash-r", "front-door-l", "front-door-r",
                      "front-door-l", "front-door-r", "trunk-l", "trunk-r")
+DEFAULT_NAMES = tuple(names_for_locations(DEFAULT_LOCATIONS))
 
 
 def _default_channels() -> List[Channel]:

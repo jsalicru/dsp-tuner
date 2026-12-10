@@ -454,6 +454,10 @@ class DspDevice:
         self.state.main_volume_db = db
         self._send(P.single(P.Cmd.MAIN_VOLUME, P.level_db_to_raw(db)))
 
+    def set_sub_level(self, db: float) -> None:
+        self.state.sub_level_db = db
+        self._send(P.single(P.Cmd.SUB_LEVEL, P.level_db_to_raw(db)))
+
     def set_level(self, ch: int, db: float) -> None:
         self.state.channels[ch - 1].level_db = db
         self._send(P.ch_level_frame(ch, db))

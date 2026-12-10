@@ -217,11 +217,19 @@ class MainWindow(QtWidgets.QMainWindow):
             tools.addWidget(w)
         tools.addSpacing(8); tools.addWidget(self.conn_dot); tools.addWidget(self.conn_label); tools.addSpacing(18)
         lab = QtWidgets.QLabel("MASTER"); lab.setObjectName("section"); tools.addWidget(lab)
-        self.vol = QtWidgets.QSlider(QtCore.Qt.Horizontal); self.vol.setRange(-60, 0); self.vol.setFixedWidth(140)
+        self.vol = QtWidgets.QSlider(QtCore.Qt.Horizontal); self.vol.setRange(-60, 0); self.vol.setFixedWidth(120)
         self.vol_lab = QtWidgets.QLabel("0 dB"); self.vol_lab.setFixedWidth(46)
         self.vol.valueChanged.connect(lambda x: self.vol_lab.setText(f"{x} dB"))
         self.vol.sliderReleased.connect(self._master_changed)
         tools.addWidget(self.vol); tools.addWidget(self.vol_lab)
+        tools.addSpacing(12)
+        sub = QtWidgets.QLabel("SUB"); sub.setObjectName("section"); tools.addWidget(sub)
+        self.sub_vol = QtWidgets.QSlider(QtCore.Qt.Horizontal); self.sub_vol.setRange(-60, 0); self.sub_vol.setFixedWidth(120)
+        self.sub_vol.setToolTip("Subwoofer level, in addition to the trim on each sub channel.")
+        self.sub_lab = QtWidgets.QLabel("0 dB"); self.sub_lab.setFixedWidth(46)
+        self.sub_vol.valueChanged.connect(lambda x: self.sub_lab.setText(f"{x} dB"))
+        self.sub_vol.sliderReleased.connect(self._sub_changed)
+        tools.addWidget(self.sub_vol); tools.addWidget(self.sub_lab)
         tools.addStretch(1)
         self.btn_rescan.clicked.connect(self.refresh_ports)
         self.btn_connect.clicked.connect(self.toggle_connect)
@@ -968,6 +976,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.vol.isSliderDown():
             self.vol.blockSignals(True); self.vol.setValue(int(round(st.main_volume_db))); self.vol.blockSignals(False)
             self.vol_lab.setText(f"{int(round(st.main_volume_db))} dB")
+        if not self.sub_vol.isSliderDown():
+            self.sub_vol.blockSignals(True); self.sub_vol.setValue(int(round(st.sub_level_db))); self.sub_vol.blockSignals(False)
+            self.sub_lab.setText(f"{int(round(st.sub_level_db))} dB")
         self.graph_title.setText(f"CH{self.cur_ch}  ·  {c.name}")
         self._sync_eq_link()
         if not self.c_name.hasFocus():
@@ -1037,6 +1048,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self.device.set_main_volume(v)
         else:
             self.offline_state.main_volume_db = v
+
+    def _sub_changed(self):
+        v = float(self.sub_vol.value())
+        if self.device:
+            self.device.set_sub_level(v)
+        else:
+            self.offline_state.sub_level_db = v
 
     def _edit(self, what, value, ch: Optional[int] = None):
         ch = ch or self.cur_ch

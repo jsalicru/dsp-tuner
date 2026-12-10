@@ -35,6 +35,18 @@ def test_parser_handles_noise_split_and_bad_checksum():
     assert p.bad_checksums == 1
 
 
+def test_sub_level_uses_the_main_volume_scale():
+    sim, dev = make_device()
+    assert dev.connect() and dev.wait_ready(2)
+    dev.set_sub_level(-6)
+    time.sleep(0.3)
+    assert dev.state.sub_level_db == -6
+    assert sim.state.sub_level_db == -6
+    frames = [f for f in sim.received if f.cmd == P.Cmd.SUB_LEVEL]
+    assert frames and frames[-1].data[1] == P.level_db_to_raw(-6)
+    dev.close()
+
+
 def test_eq_band_for_a_pair_is_one_frame():
     sim, dev = make_device()
     assert dev.connect() and dev.wait_ready(2)

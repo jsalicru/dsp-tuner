@@ -23,7 +23,8 @@ from .transport import Transport
 
 
 class SimulatedDsp(Transport):
-    def __init__(self, state: Optional[DspState] = None, echo_sets: bool = True):
+    def __init__(self, state: Optional[DspState] = None, echo_sets: bool = True,
+                 legacy_link: bool = False, chatter: bool = True):
         self.state = state or DspState()
         self.state.mcu_version = 0x0102
         self._rx: "queue.Queue[bytes]" = queue.Queue()
@@ -38,6 +39,13 @@ class SimulatedDsp(Transport):
         self.slot_names: Dict[int, str] = {}
         self.current_slot = 1
         self.ack_presets = True     # False mimics firmware that never confirms
+        # legacy_link: answer CONNECT with LINK_COMPLETE straight away (what the DLL also
+        # accepts). Default is what a real JBL unit did: echo CONNECT, send MCU_VERSION,
+        # and link once the PC sends LINK_COMPLETE.
+        self.legacy_link = legacy_link
+        self.chatter = chatter
+        self.answer_link = True     # False: never answers the PC's LINK_COMPLETE (unseen, but handled)
+        self.mcu_type, self.mcu_fw = 2, 0x8F
 
     def _send_state(self) -> None:
         for raw in self.state.all_frames():
@@ -54,9 +62,20 @@ class SimulatedDsp(Transport):
                 self._handle(f)
 
     def _handle(self, f: P.Frame) -> None:
+        if self.chatter:
+            self._reply(P.Cmd.MCU_STATUS, [0, 0])     # the real unit streams this all the time
         if f.cmd == P.Cmd.CONNECT:
+            if self.legacy_link:
+                self.linked = True
+                self._reply(P.Cmd.LINK_COMPLETE, [0, 1])
+            else:
+                self._reply(P.Cmd.CONNECT, f.data)
+                self._reply(P.Cmd.MCU_VERSION, [self.mcu_type, self.mcu_fw])
+            return
+        if f.cmd == P.Cmd.LINK_COMPLETE:
             self.linked = True
-            self._reply(P.Cmd.LINK_COMPLETE, [0, 1])
+            if self.answer_link:
+                self._reply(P.Cmd.LINK_COMPLETE, [0, 1])
             return
         if not self.linked:
             return  # the real firmware ignores everything until linked

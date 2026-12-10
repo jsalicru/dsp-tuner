@@ -753,7 +753,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.device = dev
         self._set_conn("Simulator" if self.sim else "Connected", True)
         self.btn_connect.setText("Disconnect")
-        self.log("Connected. Reading settings from the DSP.")
+        if dev.link.mcu_type is not None:
+            self.log(f"Connected to {P.model_name(dev.link.mcu_type)} (firmware {dev.link.mcu_version}). "
+                     "Reading its settings; nothing is changed on the DSP.")
+        else:
+            self.log("Connected. Reading settings from the DSP.")
         if self.pages.currentIndex() == self.WELCOME:
             self.show_page(0)
         self._traffic_timer = QtCore.QTimer(self, interval=500, timeout=self._update_traffic); self._traffic_timer.start()
@@ -763,9 +767,24 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.device:
             self.traffic_view.setPlainText("\n".join(self.device.link.traffic.lines[-400:]))
             self.traffic_view.verticalScrollBar().setValue(self.traffic_view.verticalScrollBar().maximum())
-            if not self.device.link.alive:
+            link = self.device.link
+            if not link.alive:
                 self.log("Lost the USB connection to the DSP")
                 self.toggle_connect()
+                return
+            # The DSP sends status frames many times a second. The vendor DLL
+            # treats about 4 s without any frame as a lost link.
+            silent = link.heartbeats and time.monotonic() - link.last_rx > 4.0
+            if silent and not getattr(self, "_dsp_silent", False):
+                self._dsp_silent = True
+                link.traffic.note("nothing from the DSP for 4 s")
+                self.log("The DSP stopped answering. Check the ignition and the USB cable.")
+                self._set_conn("No signal", False)
+            elif not silent and getattr(self, "_dsp_silent", False):
+                self._dsp_silent = False
+                link.traffic.note("the DSP is answering again")
+                self.log("The DSP is answering again.")
+                self._set_conn("Connected", True)
 
     def _on_frame(self, _frame):
         if not self._refresh_timer.isActive():
@@ -971,8 +990,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     f"{s.slot}:{s.label}{'*' if s.active else ''}" for s in dev.slots() if s.used))
             else:
                 out.append("Slot map: not reported by the DSP")
-            if dev.unknown_frames:
-                out.append(f"Frames not yet understood: {len(dev.unknown_frames)}")
+            out += dev.describe()
         out += ["", "== What happened ==", self.log_view.toPlainText(), "", "== USB traffic =="]
         out += self._last_traffic.lines if self._last_traffic else ["(nothing yet: press Connect first)"]
         return "\n".join(out) + "\n"

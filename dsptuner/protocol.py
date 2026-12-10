@@ -12,10 +12,18 @@ DSP -> PC frame:   5A A5 | LEN | HI | CMD | DATA... | CHK
     HI  = high byte of a 16-bit address, always 0 for normal commands
     CHK = (HI + CMD + sum(DATA)) & 0xFF
 
-Session start (what the vendor DLL does on each port it tries):
+Session start (vendor DLL, confirmed on a real JBL unit 2026-12-10):
     1. PC sends CONNECT (0x28) with data [0x00, 0x01]
-    2. DSP answers LINK_COMPLETE (0x04) with data [x, 1]
-    3. PC sends REQUEST_PARAMETERS (0x24) with data [0x00, 0x01]
+    2. DSP echoes CONNECT [00 01] (it echoes every command as an ack) and
+       sends MCU_VERSION (0x27) [type, version], e.g. [02 8f]. Type 2 is the
+       8-channel unit; the vendor app treats types 1 and 3 as 6-channel.
+    3. For type 2 or 3, PC sends LINK_COMPLETE (0x04) [0x00, 0x01]
+       (McuAskVersionAdr handler in the DLL). Older firmware may instead
+       send LINK_COMPLETE [x, 1] by itself straight after CONNECT.
+    4. DSP answers LINK_COMPLETE; the DLL stores data[1] as the link state
+       and sends REQUEST_PARAMETERS (0x24) [0x00, 0x01].
+    While idle the DSP streams MCU_STATUS (0x54) [00 00] about every 20 ms
+    and AMP_STATUS (0x46) about once a second.
     4. DSP streams its state back, one frame per setting, using the
        same command numbers as the setters below.
     5. The state comes in 4 pages. After each page the DSP sends 0x24
@@ -108,6 +116,7 @@ class Cmd(IntEnum):
     REQUEST_PARAMETERS = 0x24
     CUR_EQ_PARAMETER = 0x25
     CUR_CH_FILTER = 0x26
+    MCU_VERSION = 0x27        # DSP -> PC [type, version] after CONNECT
     CONNECT = 0x28
     SPDIF_MIX = 0x33
     CUR_SCENE = 0x45
@@ -116,6 +125,7 @@ class Cmd(IntEnum):
     POWER_OFF_TIME = 0x48
     RESET_TO_FACTORY = 0x49
     SCENE_NAME = 0x51
+    MCU_STATUS = 0x54         # DSP -> PC about every 20 ms; the DLL just stores data[1]
     ALL_SLOPE_AND_FREQ = 0x56
     INPUT_SRC_PERCENT = 0x57
 
@@ -276,6 +286,25 @@ def single(cmd: int, value: int) -> bytes:
 
 def connect_frame() -> bytes:
     return build_frame(Cmd.CONNECT, [0x00, 0x01])
+
+
+# Model names the vendor app shows for each MCU type (App.getModel). Types 1
+# and 3 are 6-channel units; this app is built for the 8-channel ones.
+MODEL_NAMES = {1: "MSDP", 2: "DSP 4086", 3: "DSP 2544", 4: "DSP 4425"}
+SIX_CHANNEL_TYPES = (1, 3)
+
+
+def model_name(mcu_type) -> str:
+    return MODEL_NAMES.get(mcu_type, f"unknown type {mcu_type}")
+
+
+def link_complete_frame() -> bytes:
+    """PC's half of the link-up, sent after the DSP reports its type/version."""
+    return build_frame(Cmd.LINK_COMPLETE, [0x00, 0x01])
+
+
+# Frames the DSP sends by itself all the time. Logged only when they change.
+CHATTY_CMDS = frozenset({0x54, 0x46})
 
 
 def request_parameters_frame(page: int = 1) -> bytes:

@@ -1,6 +1,6 @@
 # DSP Tuner
 
-A replacement tuning app for the **JBL 8-channel car DSP** (the one sold with "JBL DSP Software" v2.8.2, built by Haoke/XiongQi). It runs natively on **macOS, Windows and Linux**, doesn't need airplane mode, and adds **automatic tuning** with a measurement mic or **your phone**.
+A replacement tuning app for the Harman JBL and Infinity DSP amplifiers that use **JBL DSP Software** v2.8.2 (built by Haoke/XiongQi). It runs natively on **macOS, Windows and Linux**, and adds **automatic tuning** with a measurement mic or **your phone**.
 
 ![Tune page](docs/screenshot-tune.png)
 
@@ -19,7 +19,7 @@ Get the latest build from the **[Releases page](../../releases/tag/latest)**.
 - **Mac:** if macOS says the installer or the app can't be opened, go to System Settings → Privacy & Security, scroll down, and click **Open Anyway** next to the message about DSP Tuner. On macOS 14 and older you can instead right-click the file and choose **Open**.
 - **Windows:** if SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**.
 
-**USB driver.** The DSP talks over a CH340 USB-serial chip.
+**USB driver.** The DSP talks over a CH340 USB-serial chip. On some PCs the original software needed airplane mode, because a Bluetooth serial port could hang its search for the DSP.
 
 - **Mac:** nothing to install. macOS (Big Sur and later) has the driver built in, and the DSP shows up as `/dev/cu.usbserial-…` or `/dev/cu.wchusbserial…`. You don't need Parallels.
 - **Linux:** the driver is built into the kernel, but you may need these one-time fixes:
@@ -28,20 +28,33 @@ Get the latest build from the **[Releases page](../../releases/tag/latest)**.
   - If the AppImage won't start on Ubuntu 22.04 or newer, install FUSE 2: `sudo apt install libfuse2` (24.04: `libfuse2t64`).
 - **Windows:** install the CH340 driver once. It's the `usb drive.EXE` that came with the DSP software, or "CH341SER" from the chip maker, WCH.
 
-## Why the old app needed airplane mode
+## Supported models
 
-The old app doesn't use the internet at all. Its driver (`XiongQiDSPToolDll.dll`) looks for the DSP by trying `COM1`, `COM2`, … one after another until something answers. Bluetooth serial ports, including the ones Parallels passes through from a Mac, can hang when they're opened, so the app stalls before it ever reaches the DSP. Airplane mode turns Bluetooth off, and the DSP is then the only port left.
+Four amplifiers share this DSP, the USB link, and the official installer (`JBL DSP Software` for the DSP4086 and DSP2544). The 8-channel pair is one unit under two badges, and the 4-channel pair is the other. Retailers often add an AM suffix or a brand prefix (`JBLDSP…`, `INFDSP…`).
 
-DSP Tuner finds the DSP by the USB ID of its CH340 adapter and skips Bluetooth ports, so Bluetooth can stay on.
+| Brand | Model | Also sold as | Inputs / outputs | RMS @ 4Ω |
+|---|---|---|---|---|
+| JBL | [DSP4086](https://www.jbl.com/DSPAMPLIFIERDSP4086.html) | DSP4086AM | 6 in, 8 powered out | 40 W × 8 |
+| Infinity | DSP6840 | INFDSP6840 | 6 in, 8 powered out | 40 W × 8 |
+| JBL | DSP2544 | JBLDSP2544 | 4 in, 4 powered + 2 preamp | 25 W × 4 |
+| Infinity | DSP4425 | INFDSP4425, INFDSP4425AM | 4 in, 4 powered + 2 preamp | 25 W × 4 |
+
+The tuning software reports the 8-channel unit as **DSP 4086**, the JBL 4-channel unit as **DSP 2544**, and the Infinity 4-channel unit as **DSP 4425**. On the DSP2544 and DSP4425, that software uses 6 outputs: channels 5 and 6 are the RCA preamp outputs, and the mixer has 4 inputs. DSP Tuner is built for the 8-channel units, so it shows 8 outputs and 6 mixer inputs, and it warns when a unit reports itself as a DSP 2544.
+
+The [DSP4086](https://www.jbl.com/DSPAMPLIFIERDSP4086.html) is the unit this app has been compared with the JBL software on. It is 40 W per channel into 4 Ω and 60 W into 2 Ω. Each input is balanced and can take speaker level or RCA. A switch on the amp selects which. The USB port is the tuning cable. Turn-on can be 12 V remote, signal sense, or DC offset, and the amp has a **12 V remote output**. A wired bass knob comes with the amp. DSP Tuner's Sub slider is the DSP sub level, the same control as in the JBL software.
 
 ## Features
 
-- **Outputs:** level, mute, 180° phase, delay (ms, with the matching distance in cm and inches), high-pass and low-pass (6–48 dB/oct), and a speaker role for each of the 8 outputs.
-- **31-band EQ** per output (frequency, gain and Q), with a live response plot.
-- **Input mixer:** route the 6 analog and 2 digital inputs to the 8 outputs.
+- **Car profile:** names, speaker type, and location for each output, plus the six input names. The last car you used is restored. Tune files leave the layout out, so loading a tune onto another car keeps that car's speakers.
+- **Outputs:** level, mute, 180° phase, delay (ms, with the matching distance in cm and inches), and high-pass and low-pass (6–48 dB/oct) for each of the 8 outputs. The cabin diagram places each speaker by its location. A channel marked unused stays on the diagram so you can still select it.
+- **Linked pairs:** four EQ pairs. Turning a link on copies the channel you are looking at onto its partner. Band edits, flatten, and high-pass/low-pass frequency and slope then write both channels. Level, delay, mute, and phase stay separate. Auto-tune still measures each speaker on its own.
+- **31-band EQ** per output (frequency, gain, and Q), with a live response plot.
+- **Master and sub level**, and a live **supply voltage** and **amplifier temperature**. On a DSP 4086 these matched the JBL app (11.8 V and 23°C).
+- **Amp page:** turn-on and turn-off times for the external remote output, in seconds from 0 to 300. Tune files leave these out.
+- **Input mixer:** the 6 head-unit inputs, each assignable to the 8 outputs. Rename an input by double-clicking its column header. The names are saved with the car.
 - **Auto-tune** with a mic. It sets time alignment, levels, polarity at each crossover, safe crossovers, and up to 31 EQ bands per output (details below).
-- **Presets tab:** the DSP's 8 memory slots, read automatically when you connect. Load a slot, save the current tune to a slot (with a name up to 10 letters), rename or delete a slot. Saved slots live in the DSP and work without the computer.
-- **Import / export files:** keep a whole tune as a `.json` file on your computer (Presets tab or File menu), to back it up or share it.
+- **Presets tab:** 8 memory slots, read automatically when you connect. The product page says up to 10, and the protocol can address 10; the JBL software and this app show 8. Load a slot, save the current tune to a slot (with a name up to 10 letters), rename or delete a slot. Saved slots live in the DSP and work without the computer.
+- **Import / export files:** a `.json` tune holds the audio settings (Presets tab or File menu). Channel names, speaker types, locations, and the remote-output times stay with the car and the amp.
 - **Simulator:** pick "Simulator (virtual car, no hardware)" in the device list to try everything without the DSP.
 - **USB log:** every message to and from the DSP is logged on the Log tab. **Save log and show file** (Log tab, Presets tab, or File menu) saves it to `Documents/DSP Tuner logs` and opens the folder with the file selected, ready to attach to a message.
 
@@ -87,9 +100,11 @@ On Windows, the first time you pick the phone mic, Windows Firewall asks whether
 
 ### Getting the sweep into the DSP
 
-The easiest way is to pair the computer with the DSP's **Bluetooth input** and pick it as the **Output** in the Auto-tune tab. A cable from the computer's headphone jack into the DSP's low-level input also works. Either way the latency stays fixed during a session, so time alignment comes out right.
+The six inputs come from the head unit (speaker level or RCA, set by the switch on the amp). Play the test sweep from that head unit. Phone over Wi-Fi, above, is the measurement microphone. A way for the app to start that playback on the head unit is still to come.
 
-If the mic and the output are different audio devices on a Mac and you get an audio error, create an Aggregate Device in Audio MIDI Setup that combines them, and pick it for both. The phone mic doesn't need this.
+The Auto-tune tab's **Output** menu is a playback device on this computer. Use it with the simulator, or when the computer really is the audio source. On the real amp, leave the sweep to the head unit.
+
+If the mic and a computer output are different audio devices on a Mac and you get an audio error, create an Aggregate Device in Audio MIDI Setup that combines them, and pick it for both. The phone mic doesn't need this.
 
 The Auto-tune tab walks you through it in three numbered steps: microphone, playback, and sound. A progress bar shows each speaker as it's measured. Limits such as maximum boost are under **Show advanced options**.
 
@@ -101,7 +116,7 @@ Engine off, doors closed, car quiet, and head unit volume **low**. Start low and
 
 ![Welcome screen](docs/screenshot-welcome.png)
 
-With the car on and USB connected, open DSP Tuner. The welcome screen says **DSP found** when it sees the USB adapter. Press **Connect**. All settings are read back from the DSP. If the values match what the old app shows, the protocol is confirmed for your unit. If something doesn't respond, save the USB log on the Log tab and share it.
+With the car on and USB connected, open DSP Tuner. The welcome screen says **DSP found** when it sees the USB adapter. Press **Connect**. All settings are read back from the DSP. A DSP 4086, firmware 143, was compared with JBL DSP Software 2.8.2 and the levels, EQ, crossovers, delays, mixer, presets, voltage, and temperature matched. If something on your unit doesn't respond, save the USB log on the Log tab and share it.
 
 From source, you can also run:
 
@@ -113,17 +128,19 @@ This connects, reads every setting back, prints them, and saves `dsp-usb-log.txt
 
 ## How the protocol was worked out
 
-Everything about the protocol came from reading the vendor files. The vendor code was never run. See [`dsptuner/protocol.py`](dsptuner/protocol.py) for the frame format and the full command table.
+The commands were read from the vendor files. The vendor code was never run as the source of the protocol. A live DSP 4086 (type 2, firmware 143) was then compared with JBL DSP Software 2.8.2. See [`dsptuner/protocol.py`](dsptuner/protocol.py) for the frame format and the full command table, and [`docs/PROTOCOL_AUDIT.md`](docs/PROTOCOL_AUDIT.md) for the check against the vendor app.
 
 | Item | Confidence |
 |---|---|
-| Frame format, checksum, 115200 baud, connect/handshake, command numbers | High (read directly from the DLL) |
-| Encoding of volume, levels, EQ (freq/gain/Q), crossover frequencies and slopes, delay | High (from the vendor UI code) |
-| Filter-type codes (Butterworth/Linkwitz/Bessel), speaker-assign codes | Unconfirmed, so the app leaves them as the DSP reports them |
-| Preset slots: recall/save/delete commands, slot map bits, slot names | High (read directly from the DLL and the vendor app's code) |
-| Settings arrive in 4 pages; the app asks for each page as the vendor DLL does | High (from the DLL's receive handler) |
-| Which page carries the slot list, and whether the DSP sends a recalled slot's settings by itself | Unconfirmed. The app reads everything again after a recall to be safe |
-| How the DSP answers each setter | Unconfirmed until the first hardware test (the USB log will show it) |
+| Frame format, checksum, 115200 baud, connect/handshake, command numbers | Confirmed on a DSP 4086, firmware 143 |
+| Encoding of volume, sub level, EQ (freq/gain/Q), crossover frequencies and slopes, delay | Confirmed against the JBL app on that unit |
+| Setting writes and their echoes, the four-page settings download, preset recall | Confirmed on that unit. The app still reads everything again after a recall |
+| Supply voltage (tenths of a volt) and amplifier temperature (signed °C) | Confirmed: 11.8 V and 23°C matched the JBL app |
+| Remote-output turn-on and turn-off times (`47` / `48`), seconds 0–300 | Commands round-trip. Timing the 12 V remote jack is still open |
+| Preset slots | The app and the JBL software show 8. The product page says up to 10, and the protocol can address 10 |
+| EQ band type and shelf Q | Unconfirmed. Every band on this car is type 1 with shelf Q 7. The plot uses frequency, gain, and Q |
+| Crossover mode byte (`13`) | Unconfirmed. This car stores 3 on every channel. The JBL screen never shows a filter family, and the app draws the curve from frequency and slope |
+| Speaker-assign codes, which byte follows the Hi / Low switch | Unconfirmed. The app does not show an input-source control |
 
 ## Run from source
 

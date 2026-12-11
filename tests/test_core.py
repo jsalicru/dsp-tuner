@@ -1,3 +1,4 @@
+import json
 import time
 
 import numpy as np
@@ -5,8 +6,8 @@ import pytest
 
 from dsptuner import protocol as P
 from dsptuner.autoeq import TargetCurve, fit_eq, to_device_layout
-from dsptuner.autotune import AutoTuner
-from dsptuner.device import DspDevice, DspState
+from dsptuner.autotune import AutoTuner, polarity_chains
+from dsptuner.device import DEFAULT_NAMES, DspDevice, DspState, name_after_move
 from dsptuner.dspmath import db, log_freqs, peaking
 from dsptuner.measure import exp_sweep, impulse_response, ir_to_measurement, MicCalibration
 from dsptuner.simulator import SimulatedDsp, VirtualCar
@@ -32,6 +33,60 @@ def test_parser_handles_noise_split_and_bad_checksum():
     assert [f.cmd for f in frames] == [P.Cmd.CH_DELAY, P.Cmd.CH_DELAY]
     assert frames[0].data == bytes([1, 2, 3]) and frames[0].from_dsp
     assert p.bad_checksums == 1
+
+
+def test_sub_level_uses_the_main_volume_scale():
+    sim, dev = make_device()
+    assert dev.connect() and dev.wait_ready(2)
+    dev.set_sub_level(-6)
+    time.sleep(0.3)
+    assert dev.state.sub_level_db == -6
+    assert sim.state.sub_level_db == -6
+    frames = [f for f in sim.received if f.cmd == P.Cmd.SUB_LEVEL]
+    assert frames and frames[-1].data[1] == P.level_db_to_raw(-6)
+    dev.close()
+
+
+def test_amp_status_reading():
+    assert P.amp_reading(bytes([144, 0, 36])) == (14.4, 36)
+    assert P.amp_reading(bytes([120, 1, 246])) == (12.0, -10)
+    assert P.amp_reading(b"") is None
+
+
+def test_eq_band_for_a_pair_is_one_frame():
+    sim, dev = make_device()
+    assert dev.connect() and dev.wait_ready(2)
+    dev.set_eq_band_on([1, 2], 3, 100, -2.5, 2.0)
+    time.sleep(0.3)
+    for ch in (0, 1):
+        b = sim.state.channels[ch].eq[2]
+        assert b.freq == 100 and b.gain_db == pytest.approx(-2.5) and b.q == pytest.approx(2.0)
+        assert dev.state.channels[ch].eq[2].gain_db == pytest.approx(-2.5)
+    frames = [f for f in sim.received if f.cmd == P.Cmd.OUT_EQ_A and len(f.data) >= 2 and f.data[1] == 3]
+    assert len(frames) == 1 and frames[0].data[0] == P.ch_mask(1, 2)
+    dev.close()
+
+
+def test_crossover_for_a_pair_is_one_frame():
+    sim, dev = make_device()
+    assert dev.connect() and dev.wait_ready(2)
+    dev.set_highpass_on([3, 4], 300, 24)
+    dev.set_lowpass_on([3, 4], 2500, 12)
+    time.sleep(0.3)
+    for ch in (2, 3):
+        c = sim.state.channels[ch]
+        assert (c.hp_freq, c.hp_slope, c.lp_freq, c.lp_slope) == (300, 24, 2500, 12)
+        assert (dev.state.channels[ch].hp_freq, dev.state.channels[ch].lp_freq) == (300, 2500)
+    mask = P.ch_mask(3, 4)
+    hp = [f for f in sim.received if f.cmd == P.Cmd.HIGHPASS_FREQ]
+    hps = [f for f in sim.received if f.cmd == P.Cmd.HIGHPASS_SLOPE]
+    lp = [f for f in sim.received if f.cmd == P.Cmd.LOWPASS_FREQ]
+    lps = [f for f in sim.received if f.cmd == P.Cmd.LOWPASS_SLOPE]
+    assert len(hp) == 1 and hp[0].data[0] == mask and ((hp[0].data[1] << 8) | hp[0].data[2]) == 300
+    assert len(hps) == 1 and hps[0].data[0] == mask and hps[0].data[2] == P.slope_to_index(24)
+    assert len(lp) == 1 and lp[0].data[0] == mask and ((lp[0].data[1] << 8) | lp[0].data[2]) == 2500
+    assert len(lps) == 1 and lps[0].data[0] == mask and lps[0].data[2] == P.slope_to_index(12)
+    dev.close()
 
 
 def test_eq_band_encoding_round_trip():
@@ -172,3 +227,68 @@ def test_late_echo_does_not_undo_newer_change():
     dev._on_frame(stale)                  # stale echo arriving before the newest one
     assert dev.state.channels[1].level_db == -9.0
     dev.close()
+
+
+def test_polarity_chains_keep_front_and_rear_apart():
+    state = DspState()
+    state.channels[3].location = "rear-door-l"   # CH4, was front door right
+    state.channels[3].role = "midrange"
+    chains = polarity_chains(state.channels, list(range(1, 9)))
+    front_l = next(c for c in chains if 5 in c and 1 in c)
+    rear_l = next(c for c in chains if 4 in c)
+    assert 4 not in front_l
+    assert 1 not in rear_l and 5 not in rear_l
+    assert 6 not in front_l
+    # both trunk subs are checked against the front left and the rear left
+    assert {7, 8} <= set(front_l)
+    assert {7, 8} <= set(rear_l)
+
+
+def test_a_typed_name_stays_when_the_speaker_moves():
+    assert name_after_move("Morel in the kick", "dash-l", "trunk-c", []) == "Morel in the kick"
+    assert name_after_move("Dash L", "dash-l", "rear-deck-c", []) == "Rear deck C"
+    assert name_after_move("Front door L 2", "front-door-l", "trunk-l", ["Trunk L"]) == "Trunk L 2"
+    assert name_after_move("Dash L", "dash-l", "dash-l", []) == "Dash L"
+
+
+def test_tune_file_omits_channel_names_and_roles():
+    current = DspState()
+    current.channels[0].name = "Kick L"
+    current.channels[0].role = "woofer"
+    current.channels[0].location = "front-door-l"
+    current.channels[0].level_db = -2.0
+
+    tune = DspState()
+    tune.channels[0].name = "Door left"
+    tune.channels[0].role = "midrange"
+    tune.channels[0].location = "front-door-l"
+    tune.channels[0].level_db = -4.5
+    text = tune.to_tune_json()
+    raw = json.loads(text)
+    assert "name" not in raw["channels"][0]
+    assert "role" not in raw["channels"][0]
+    assert "location" not in raw["channels"][0]
+    assert raw["channels"][0]["level_db"] == -4.5
+
+    # A full state dump still round-trips the layout. Tune files do not.
+    roundtrip = DspState.from_json(tune.to_json())
+    assert roundtrip.channels[0].name == "Door left"
+    assert roundtrip.channels[0].location == "front-door-l"
+
+    loaded = DspState.from_json(text)
+    assert loaded.channels[0].name == DEFAULT_NAMES[0]
+    assert loaded.channels[0].level_db == -4.5
+    loaded.keep_layout_of(current)
+    assert loaded.channels[0].name == "Kick L"
+    assert loaded.channels[0].role == "woofer"
+    assert loaded.channels[0].location == "front-door-l"
+    assert loaded.channels[0].level_db == -4.5
+
+    # An older tune file that still carries names must not win over the car.
+    old = json.loads(tune.to_json())
+    loaded = DspState.from_json(json.dumps(old))
+    loaded.keep_layout_of(current)
+    assert loaded.channels[0].name == "Kick L"
+    assert loaded.channels[0].role == "woofer"
+    assert loaded.channels[0].location == "front-door-l"
+    assert loaded.channels[0].level_db == -4.5

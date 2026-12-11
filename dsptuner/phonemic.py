@@ -25,7 +25,6 @@ import os
 import secrets
 import socket
 import ssl
-import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -47,15 +46,9 @@ MAX_NETWORK_LAG_S = 2.0
 # ------------------------------------------------------------ helpers
 
 def config_dir() -> str:
-    if sys.platform == "win32":
-        base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    elif sys.platform == "darwin":
-        base = os.path.expanduser("~/Library/Application Support")
-    else:
-        base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    d = os.path.join(base, "DSP Tuner")
-    os.makedirs(d, exist_ok=True)
-    return d
+    """Folder for the phone-mic certificate. Same place as the car profiles."""
+    from .profiles import config_dir as app_config_dir
+    return app_config_dir()
 
 
 def local_ips() -> List[str]:

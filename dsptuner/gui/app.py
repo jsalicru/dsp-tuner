@@ -17,9 +17,12 @@ from .. import __version__
 from .. import protocol as P
 from ..autoeq import PRESET_TARGETS, FitOptions, TargetCurve
 from ..autotune import AutoTuner, TuneResult
-from ..device import ROLES, DspDevice, DspState, EqBand
+from ..device import (LOCATION_IDS, LOCATIONS, ROLES, DspDevice, DspState, EqBand,
+                       name_after_move)
 from ..dspmath import channel_response, db, fractional_octave_smooth, log_freqs
 from ..measure import AudioSession, MicCalibration, list_audio_devices
+from ..profiles import (CHANNEL_NAME_MAX, PROFILE_NAME_MAX, ProfileStore, clean_channel_name,
+                        clean_profile_name, config_dir)
 from ..simulator import SimulatedDsp, VirtualCar
 from ..transport import Link, SerialTransport, TrafficLog, list_ports
 from . import theme as T
@@ -114,6 +117,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.sim: Optional[SimulatedDsp] = None
         self.car = VirtualCar()
         self.offline_state = DspState()
+        self.profiles = ProfileStore.open(config_dir())
+        self.profiles.apply_to(self.offline_state)
         self.result: Optional[TuneResult] = None
         self.audio: Optional[AudioSession] = None
         self.mic_cal: Optional[MicCalibration] = None
@@ -128,6 +133,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._last_port = ""
         self._refresh_timer = QtCore.QTimer(self, singleShot=True, interval=120, timeout=self.refresh_all)
         self._build()
+        self._reload_cars()
+        if self.profiles.replaced_unreadable:
+            self.log("Car profiles could not be read, so they were reset to a new \"My car\" profile.")
         self.refresh_ports()
         self.select_channel(1)
         self.show_page(self.WELCOME)
@@ -169,36 +177,80 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addAction("Save log and show file", self.send_log)
 
     def _build_header(self):
-        h = QtWidgets.QHBoxLayout(); h.setSpacing(6)
+        outer = QtWidgets.QVBoxLayout(); outer.setSpacing(8)
+        nav_row = QtWidgets.QHBoxLayout(); nav_row.setSpacing(6)
         title = QtWidgets.QLabel("DSP <span style='color:%s'>Tuner</span>" % T.ACCENT); title.setObjectName("title")
-        h.addWidget(title); h.addSpacing(18)
+        title.setCursor(QtCore.Qt.PointingHandCursor)
+        title.setToolTip("Back to the start screen")
+        title.installEventFilter(self)
+        self._home_title = title
+        nav_row.addWidget(title); nav_row.addSpacing(18)
         self.nav = QtWidgets.QButtonGroup(self); self.nav.setExclusive(True)
         for i, name in ((0, "Tune"), (1, "Mixer"), (self.PRESETS, "Presets"), (2, "Auto-tune"), (3, "Log")):
             b = QtWidgets.QPushButton(name); b.setObjectName("nav"); b.setCheckable(True)
             b.clicked.connect(lambda _=False, i=i: self.show_page(i))
-            self.nav.addButton(b, i); h.addWidget(b)
+            self.nav.addButton(b, i); nav_row.addWidget(b)
         self.nav.button(0).setChecked(True)
-        h.addStretch(1)
-        self.port_box = QtWidgets.QComboBox(); self.port_box.setMinimumWidth(300)
+        nav_row.addStretch(1)
+
+        tools = QtWidgets.QHBoxLayout(); tools.setSpacing(6)
+        tools.addStretch(1)
+        car_lab = QtWidgets.QLabel("CAR"); car_lab.setObjectName("section")
+        self.car_header = QtWidgets.QComboBox()
+        self.car_header.setMinimumContentsLength(12)
+        self.car_header.setMaximumWidth(200)
+        self.car_header.setSizeAdjustPolicy(
+            QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.car_header.setToolTip("Channel names, types, and locations for this car")
+        self.car_header.activated.connect(self._car_chosen)
+        tools.addWidget(car_lab); tools.addWidget(self.car_header); tools.addSpacing(12)
+        self.port_box = QtWidgets.QComboBox()
+        self.port_box.setMinimumContentsLength(22)
+        self.port_box.setMinimumWidth(260)
+        self.port_box.setMaximumWidth(320)
+        self.port_box.setSizeAdjustPolicy(
+            QtWidgets.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.btn_rescan = QtWidgets.QPushButton("↻"); self.btn_rescan.setToolTip("Look for the DSP again")
         self.btn_connect = QtWidgets.QPushButton("Connect"); self.btn_connect.setObjectName("primary")
         self.conn_dot = QtWidgets.QLabel("●"); self.conn_dot.setStyleSheet(f"color:{T.BAD}; font-size:16px")
         self.conn_label = QtWidgets.QLabel("Offline"); self.conn_label.setObjectName("muted")
         for w in (self.port_box, self.btn_rescan, self.btn_connect):
-            h.addWidget(w)
-        h.addSpacing(8); h.addWidget(self.conn_dot); h.addWidget(self.conn_label); h.addSpacing(18)
-        lab = QtWidgets.QLabel("MASTER"); lab.setObjectName("section"); h.addWidget(lab)
-        self.vol = QtWidgets.QSlider(QtCore.Qt.Horizontal); self.vol.setRange(-60, 0); self.vol.setFixedWidth(140)
+            tools.addWidget(w)
+        self.amp_label = QtWidgets.QLabel(); self.amp_label.setObjectName("muted")
+        self.amp_label.setMinimumWidth(148)
+        self.amp_label.setToolTip("Supply voltage and amplifier temperature from the DSP.")
+        tools.addSpacing(8); tools.addWidget(self.conn_dot); tools.addWidget(self.conn_label)
+        tools.addSpacing(8); tools.addWidget(self.amp_label); tools.addSpacing(18)
+        lab = QtWidgets.QLabel("MASTER"); lab.setObjectName("section"); tools.addWidget(lab)
+        self.vol = QtWidgets.QSlider(QtCore.Qt.Horizontal); self.vol.setRange(-60, 0); self.vol.setFixedWidth(120)
         self.vol_lab = QtWidgets.QLabel("0 dB"); self.vol_lab.setFixedWidth(46)
         self.vol.valueChanged.connect(lambda x: self.vol_lab.setText(f"{x} dB"))
         self.vol.sliderReleased.connect(self._master_changed)
-        h.addWidget(self.vol); h.addWidget(self.vol_lab)
+        tools.addWidget(self.vol); tools.addWidget(self.vol_lab)
+        tools.addSpacing(12)
+        sub = QtWidgets.QLabel("SUB"); sub.setObjectName("section"); tools.addWidget(sub)
+        self.sub_vol = QtWidgets.QSlider(QtCore.Qt.Horizontal); self.sub_vol.setRange(-60, 0); self.sub_vol.setFixedWidth(120)
+        self.sub_vol.setToolTip("Subwoofer level, in addition to the trim on each sub channel.")
+        self.sub_lab = QtWidgets.QLabel("0 dB"); self.sub_lab.setFixedWidth(46)
+        self.sub_vol.valueChanged.connect(lambda x: self.sub_lab.setText(f"{x} dB"))
+        self.sub_vol.sliderReleased.connect(self._sub_changed)
+        tools.addWidget(self.sub_vol); tools.addWidget(self.sub_lab)
+        tools.addStretch(1)
         self.btn_rescan.clicked.connect(self.refresh_ports)
         self.btn_connect.clicked.connect(self.toggle_connect)
-        return h
+        outer.addLayout(nav_row)
+        outer.addLayout(tools)
+        return outer
 
     WELCOME = 4
     PRESETS = 5
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "_home_title", None) and event.type() == QtCore.QEvent.MouseButtonRelease:
+            if event.button() == QtCore.Qt.LeftButton:
+                self.show_page(self.WELCOME)
+                return True
+        return super().eventFilter(obj, event)
 
     def show_page(self, i):
         self.pages.setCurrentIndex(i)
@@ -222,6 +274,7 @@ class MainWindow(QtWidgets.QMainWindow):
         sub.setObjectName("muted"); sub.setStyleSheet("font-size:15px")
         col.addWidget(hi, 0, QtCore.Qt.AlignHCenter); col.addWidget(sub, 0, QtCore.Qt.AlignHCenter)
         col.addSpacing(18)
+        col.addWidget(self._build_car_card())
         # connection card
         card = QtWidgets.QFrame(); card.setObjectName("panel")
         ch = QtWidgets.QHBoxLayout(card); ch.setContentsMargins(22, 18, 22, 18); ch.setSpacing(14)
@@ -285,6 +338,109 @@ class MainWindow(QtWidgets.QMainWindow):
         self.port_box.setCurrentIndex(self.port_box.findData("__sim__"))
         self.toggle_connect()
 
+    def _build_car_card(self):
+        card = QtWidgets.QFrame(); card.setObjectName("panel")
+        lay = QtWidgets.QVBoxLayout(card); lay.setContentsMargins(22, 18, 22, 18); lay.setSpacing(8)
+        title = QtWidgets.QLabel("CAR"); title.setObjectName("section")
+        hint = QtWidgets.QLabel(
+            "Names, speaker types, and locations for this car. Saved on this computer, one profile per vehicle.")
+        hint.setObjectName("muted"); hint.setWordWrap(True)
+        row = QtWidgets.QHBoxLayout(); row.setSpacing(8)
+        self.car_box = QtWidgets.QComboBox(); self.car_box.setMinimumWidth(220)
+        self.car_box.activated.connect(self._car_chosen)
+        row.addWidget(self.car_box, 1)
+        for label, slot in (("New", self._new_car), ("Rename", self._rename_car), ("Delete", self._delete_car)):
+            button = QtWidgets.QPushButton(label)
+            button.clicked.connect(slot)
+            row.addWidget(button)
+        lay.addWidget(title); lay.addWidget(hint); lay.addLayout(row)
+        return card
+
+    def _reload_cars(self):
+        active = self.profiles.active()
+        for box in (self.car_header, self.car_box):
+            box.blockSignals(True)
+            box.clear()
+            for profile in self.profiles.profiles:
+                box.addItem(profile.name, profile.id)
+            index = box.findData(active.id)
+            if index >= 0:
+                box.setCurrentIndex(index)
+            box.blockSignals(False)
+        self.setWindowTitle(f"{APP_NAME} — {active.name}")
+
+    def _car_chosen(self, index: int):
+        box = self.sender()
+        if box is None:
+            return
+        pid = box.itemData(index)
+        if not pid or pid == self.profiles.active().id:
+            return
+        self.profiles.select(pid)
+        self.profiles.apply_to(self.state)
+        self._reload_cars()
+        self.refresh_all()
+        self.log(f"Car profile \"{self.profiles.active().name}\"")
+
+    def _ask_car_name(self, label: str, current: str) -> Optional[str]:
+        dlg = QtWidgets.QInputDialog(self)
+        dlg.setWindowTitle(APP_NAME)
+        dlg.setLabelText(label)
+        dlg.setTextValue(current)
+        field = dlg.findChild(QtWidgets.QLineEdit)
+        if field:
+            field.setMaxLength(PROFILE_NAME_MAX)
+            field.selectAll()
+        if dlg.exec() != QtWidgets.QDialog.Accepted:
+            return None
+        name = clean_profile_name(dlg.textValue())
+        if not name:
+            QtWidgets.QMessageBox.information(self, APP_NAME, "Enter a name for this car.")
+            return None
+        return name
+
+    def _new_car(self):
+        name = self._ask_car_name("Name this car. It starts from the standard front 3-way layout.", "")
+        if name is None:
+            return
+        if self.profiles.name_taken(name):
+            QtWidgets.QMessageBox.information(self, APP_NAME, "A car with that name already exists.")
+            return
+        self.profiles.create(name)
+        self.profiles.apply_to(self.state)
+        self._reload_cars()
+        self.refresh_all()
+        self.log(f"Car profile \"{name}\"")
+
+    def _rename_car(self):
+        current = self.profiles.active()
+        name = self._ask_car_name("Rename this car:", current.name)
+        if name is None or name == current.name:
+            return
+        if self.profiles.name_taken(name):
+            QtWidgets.QMessageBox.information(self, APP_NAME, "A car with that name already exists.")
+            return
+        self.profiles.rename(name)
+        self._reload_cars()
+        self.log(f"Renamed the car profile to \"{name}\"")
+
+    def _delete_car(self):
+        current = self.profiles.active()
+        if len(self.profiles.profiles) <= 1:
+            QtWidgets.QMessageBox.information(
+                self, APP_NAME, "This is the only car profile. Rename it instead of deleting it.")
+            return
+        if QtWidgets.QMessageBox.question(
+                self, APP_NAME,
+                f"Delete \"{current.name}\" from this computer?\n\nThe DSP is left as it is."
+        ) != QtWidgets.QMessageBox.Yes:
+            return
+        self.profiles.delete_active()
+        self.profiles.apply_to(self.state)
+        self._reload_cars()
+        self.refresh_all()
+        self.log(f"Deleted car profile \"{current.name}\"")
+
     def _build_tune_page(self):
         w = QtWidgets.QWidget()
         g = QtWidgets.QGridLayout(w); g.setContentsMargins(0, 0, 0, 0); g.setSpacing(10)
@@ -310,18 +466,26 @@ class MainWindow(QtWidgets.QMainWindow):
         self.band_q.editingFinished.connect(lambda: self._set_band(self.eq_strip.current, q=self.band_q.value()))
         b_flat = QtWidgets.QPushButton("Flatten"); b_flat.clicked.connect(self.flatten_eq)
         b_copy = QtWidgets.QPushButton("Copy to…"); b_copy.clicked.connect(self.copy_eq)
+        self.eq_link = QtWidgets.QPushButton(); self.eq_link.setObjectName("toggle"); self.eq_link.setCheckable(True)
+        self.eq_link.setToolTip("EQ and crossover edits on this pair are written to both channels. "
+                                "Level, delay, mute, and phase stay separate.")
+        self.eq_link.clicked.connect(self._eq_link_toggled)
         row = QtWidgets.QHBoxLayout()
         for x in (self.band_lab, QtWidgets.QLabel("Freq"), self.band_f, QtWidgets.QLabel("Gain"), self.band_g,
                   QtWidgets.QLabel("Q"), self.band_q):
             row.addWidget(x)
-        row.addStretch(1); row.addWidget(b_flat); row.addWidget(b_copy)
+        row.addStretch(1); row.addWidget(self.eq_link); row.addWidget(b_flat); row.addWidget(b_copy)
         g.addWidget(panel(self.graph_title, self.eq_plot), 0, 1)
         g.addWidget(panel(self.eq_strip, row, title="31-band EQ"), 1, 1)
 
         # right: selected channel
         f = QtWidgets.QFormLayout(); f.setLabelAlignment(QtCore.Qt.AlignRight); f.setVerticalSpacing(8)
-        self.c_name = QtWidgets.QLineEdit()
+        self.channel_form = f
+        self.c_name = QtWidgets.QLineEdit(); self.c_name.setMaxLength(CHANNEL_NAME_MAX)
         self.c_role = QtWidgets.QComboBox(); self.c_role.addItems(ROLES)
+        self.c_location = QtWidgets.QComboBox()
+        for loc, label in LOCATIONS:
+            self.c_location.addItem(label, loc)
         self.c_level = QtWidgets.QDoubleSpinBox(); self.c_level.setRange(-40, 12); self.c_level.setSingleStep(0.5); self.c_level.setSuffix(" dB")
         self.c_delay = QtWidgets.QDoubleSpinBox(); self.c_delay.setRange(0, P.DELAY_RAW_MAX * P.DELAY_S_PER_RAW * 1000)
         self.c_delay.setDecimals(2); self.c_delay.setSingleStep(0.05); self.c_delay.setSuffix(" ms")
@@ -333,14 +497,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.c_mute = QtWidgets.QPushButton("Mute"); self.c_mute.setObjectName("toggle"); self.c_mute.setCheckable(True)
         self.c_phase = QtWidgets.QPushButton("Invert Ø"); self.c_phase.setObjectName("toggle"); self.c_phase.setCheckable(True)
         tog = QtWidgets.QHBoxLayout(); tog.addWidget(self.c_mute); tog.addWidget(self.c_phase)
-        f.addRow("Name", self.c_name); f.addRow("Speaker", self.c_role); f.addRow("Level", self.c_level)
+        f.addRow("Name", self.c_name); f.addRow("Type", self.c_role); f.addRow("Location", self.c_location)
+        f.addRow("Level", self.c_level)
         f.addRow("", tog); f.addRow("Delay", self.c_delay); f.addRow("", self.c_delay_cm)
         sec = QtWidgets.QLabel("CROSSOVER"); sec.setObjectName("section"); f.addRow(sec)
         f.addRow("High-pass", self.c_hp); f.addRow("", self.c_hps); f.addRow("Low-pass", self.c_lp); f.addRow("", self.c_lps)
-        right = panel(f, title="Channel", stretch=True); right.setFixedWidth(270)
+        right = panel(f, title="Channel", stretch=True); right.setFixedWidth(290)
         g.addWidget(right, 0, 2, 2, 1)
         self.c_name.editingFinished.connect(lambda: self._edit("name", self.c_name.text()))
         self.c_role.activated.connect(lambda _: self._edit("role", self.c_role.currentText()))
+        self.c_location.activated.connect(lambda i: self._edit("location", self.c_location.itemData(i)))
         self.c_level.editingFinished.connect(lambda: self._edit("level", self.c_level.value()))
         self.c_delay.editingFinished.connect(lambda: self._edit("delay", self.c_delay.value()))
         self.c_hp.editingFinished.connect(lambda: self._edit("hp", self.c_hp.value()))
@@ -365,11 +531,14 @@ class MainWindow(QtWidgets.QMainWindow):
         return w
 
     def _build_mixer_page(self):
-        lab = QtWidgets.QLabel("How much of each input feeds each speaker output. Double-click a cell to change it. "
+        lab = QtWidgets.QLabel("How much of each input feeds each speaker output. Double-click a cell to change it, "
+                               "or a column title to rename that input. "
                                "The inputs feeding one output can add up to 100%.")
         lab.setObjectName("muted")
         self.mix = QtWidgets.QTableWidget(P.NUM_OUTPUTS, P.NUM_ANALOG_INPUTS)
-        self.mix.setHorizontalHeaderLabels([f"Input {i}" for i in range(1, 7)])
+        self.mix.setHorizontalHeaderLabels(list(self.profiles.active().inputs))
+        self.mix.horizontalHeader().setToolTip("Double-click an input name to rename it. Saved with this car.")
+        self.mix.horizontalHeader().sectionDoubleClicked.connect(self._edit_input_name)
         self.mix.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.mix.verticalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.mix.setItemDelegate(MixDelegate(self.mix))
@@ -424,7 +593,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 if title == "Advanced":
                     self._adv_rows.append(s)
             for lab, wid in rows:
-                f.addRow(lab, wid)
+                if wid is self.phone_box:
+                    f.addRow(wid)
+                else:
+                    f.addRow(lab, wid)
                 if title == "Advanced":
                     self._adv_rows.append(wid)
         def show_adv(on):
@@ -440,7 +612,7 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(self.tune_info)
         left = panel(f, title="Auto-tune", stretch=True)
         scroll = QtWidgets.QScrollArea(); scroll.setWidget(left); scroll.setWidgetResizable(True)
-        scroll.setFixedWidth(400); scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setFixedWidth(520); scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
         self.audio_in.addItem(PHONE_LABEL, "phone")
         import re
         for d in list_audio_devices():
@@ -700,6 +872,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def toggle_connect(self):
         if self.device:
             self.device.close(); self.device = None; self.sim = None
+            self.profiles.apply_to(self.offline_state)
             self._set_conn("Offline", False); self.btn_connect.setText("Connect")
             self.log("Disconnected"); self.refresh_all()
             self.refresh_ports(); self.show_page(self.WELCOME)
@@ -751,6 +924,8 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.critical(self, APP_NAME, f"Could not open the port:\n{exc}{hint}")
             return
         self.device = dev
+        self.profiles.apply_to(dev.state)
+        dev.link.traffic.note(f"car profile: {self.profiles.active().name}")
         self._set_conn("Simulator" if self.sim else "Connected", True)
         self.btn_connect.setText("Disconnect")
         if dev.link.mcu_type is not None:
@@ -758,6 +933,7 @@ class MainWindow(QtWidgets.QMainWindow):
                      "Reading its settings; nothing is changed on the DSP.")
         else:
             self.log("Connected. Reading settings from the DSP.")
+        self.log(f"Channel names from car profile \"{self.profiles.active().name}\".")
         if self.pages.currentIndex() == self.WELCOME:
             self.show_page(0)
         self._traffic_timer = QtCore.QTimer(self, interval=500, timeout=self._update_traffic); self._traffic_timer.start()
@@ -767,6 +943,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.device:
             self.traffic_view.setPlainText("\n".join(self.device.link.traffic.lines[-400:]))
             self.traffic_view.verticalScrollBar().setValue(self.traffic_view.verticalScrollBar().maximum())
+            self._sync_amp()
             link = self.device.link
             if not link.alive:
                 self.log("Lost the USB connection to the DSP")
@@ -792,8 +969,19 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ------------------------------------------------ refresh views
     def select_channel(self, ch: int):
-        self.cur_ch = ch
+        if ch != self.cur_ch:
+            # The name box (and the other channel editors) stay put while they have
+            # focus, so a click on the diagram would leave the previous channel's
+            # text in the field. Finish that edit on the channel it belongs to first.
+            self._commit_open_editor()
+            self.cur_ch = ch
         self.refresh_all()
+
+    def _commit_open_editor(self):
+        fw = QtWidgets.QApplication.focusWidget()
+        if fw in (self.c_name, self.c_level, self.c_delay, self.c_hp, self.c_lp,
+                  self.band_f, self.band_g, self.band_q):
+            fw.clearFocus()
 
     def refresh_all(self):
         self.refresh_slots()
@@ -805,10 +993,18 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.vol.isSliderDown():
             self.vol.blockSignals(True); self.vol.setValue(int(round(st.main_volume_db))); self.vol.blockSignals(False)
             self.vol_lab.setText(f"{int(round(st.main_volume_db))} dB")
+        if not self.sub_vol.isSliderDown():
+            self.sub_vol.blockSignals(True); self.sub_vol.setValue(int(round(st.sub_level_db))); self.sub_vol.blockSignals(False)
+            self.sub_lab.setText(f"{int(round(st.sub_level_db))} dB")
+        self._sync_amp()
         self.graph_title.setText(f"CH{self.cur_ch}  ·  {c.name}")
+        self._sync_eq_link()
         if not self.c_name.hasFocus():
             self.c_name.setText(c.name)
         self.c_role.setCurrentText(c.role)
+        loc = self.c_location.findData(c.location)
+        self.c_location.setCurrentIndex(loc if loc >= 0 else 0)
+        self.channel_form.setRowVisible(self.c_location, c.role != "unused")
         for wid, val in ((self.c_level, c.level_db), (self.c_delay, c.delay_ms), (self.c_hp, c.hp_freq), (self.c_lp, c.lp_freq)):
             if not wid.hasFocus():
                 wid.setValue(val)
@@ -824,6 +1020,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 it = QtWidgets.QTableWidgetItem(str(st.analog_mix[o][i])); it.setTextAlignment(QtCore.Qt.AlignCenter)
                 self.mix.setItem(o, i, it)
         self.mix.setVerticalHeaderLabels([f"CH{i}  {cc.name}" for i, cc in enumerate(st.channels, start=1)])
+        self.mix.setHorizontalHeaderLabels(list(self.profiles.active().inputs))
         self.mix.blockSignals(False)
         self.plot_eq()
 
@@ -870,14 +1067,31 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.offline_state.main_volume_db = v
 
+    def _sub_changed(self):
+        v = float(self.sub_vol.value())
+        if self.device:
+            self.device.set_sub_level(v)
+        else:
+            self.offline_state.sub_level_db = v
+
+    def _sync_amp(self):
+        reading = P.amp_reading(self.device.amp_status) if self.device and self.device.amp_status else None
+        self.amp_label.setText(f"{reading[0]:.1f} V · {reading[1]}°C" if reading else "")
+
     def _edit(self, what, value, ch: Optional[int] = None):
         ch = ch or self.cur_ch
         c = self.state.channels[ch - 1]
         d = self.device
         if what == "name":
-            c.name = value
+            c.name = clean_channel_name(str(value), c.name)
+            self.c_name.setText(c.name)
         elif what == "role":
-            c.role = value
+            c.role = value if value in ROLES else c.role
+        elif what == "location":
+            if value in LOCATION_IDS and value != c.location:
+                others = [other.name for i, other in enumerate(self.state.channels) if i != ch - 1]
+                c.name = name_after_move(c.name, c.location, value, others)
+                c.location = value
         elif what == "level":
             d.set_level(ch, value) if d else setattr(c, "level_db", value)
         elif what == "mute":
@@ -888,38 +1102,90 @@ class MainWindow(QtWidgets.QMainWindow):
             raw = P.delay_seconds_to_raw(value / 1000.0)
             d.set_delay_raw(ch, raw) if d else setattr(c, "delay_raw", raw)
         elif what in ("hp", "hps"):
-            if what == "hp":
-                c.hp_freq = int(value)
-            else:
-                c.hp_slope = int(value)
-            if d:
-                d.set_highpass(ch, c.hp_freq, c.hp_slope)
+            freq = int(value) if what == "hp" else c.hp_freq
+            slope = int(value) if what == "hps" else c.hp_slope
+            self._write_highpass(self._eq_channels(ch), freq, slope)
         elif what in ("lp", "lps"):
-            if what == "lp":
-                c.lp_freq = int(value)
-            else:
-                c.lp_slope = int(value)
-            if d:
-                d.set_lowpass(ch, c.lp_freq, c.lp_slope)
+            freq = int(value) if what == "lp" else c.lp_freq
+            slope = int(value) if what == "lps" else c.lp_slope
+            self._write_lowpass(self._eq_channels(ch), freq, slope)
+        if what in ("name", "role", "location"):
+            self.profiles.capture(self.state)
         self.refresh_all()
+
+    def _partner(self, ch: int) -> int:
+        return ch + 1 if ch % 2 else ch - 1
+
+    def _eq_channels(self, ch: int) -> List[int]:
+        """Channels an EQ edit should write. A linked pair is both members."""
+        if self.profiles.active().eq_links[(ch - 1) // 2]:
+            return [ch, self._partner(ch)]
+        return [ch]
+
+    def _sync_eq_link(self):
+        ch = self.cur_ch
+        partner = self._partner(ch)
+        lo, hi = min(ch, partner), max(ch, partner)
+        self.eq_link.blockSignals(True)
+        self.eq_link.setChecked(self.profiles.active().eq_links[(ch - 1) // 2])
+        self.eq_link.setText(f"Link CH{lo}+CH{hi}")
+        self.eq_link.blockSignals(False)
+
+    def _eq_link_toggled(self, on: bool):
+        ch = self.cur_ch
+        partner = self._partner(ch)
+        lo, hi = min(ch, partner), max(ch, partner)
+        self.profiles.set_eq_link((ch - 1) // 2, on)
+        if on:
+            bands = [EqBand(b.freq, b.gain_db, b.q, b.eq_type, b.shelf_q) for b in self.ch.eq]
+            self._write_eq([ch, partner], bands)
+            self._write_highpass([ch, partner], self.ch.hp_freq, self.ch.hp_slope)
+            self._write_lowpass([ch, partner], self.ch.lp_freq, self.ch.lp_slope)
+            self.log(f"Linked CH{lo} and CH{hi}. CH{partner} EQ and crossover now match CH{ch}.")
+        else:
+            self.log(f"CH{lo} and CH{hi} are no longer linked.")
+        self.refresh_all()
+
+    def _write_highpass(self, channels: List[int], freq: int, slope: int) -> None:
+        if self.device:
+            self.device.set_highpass_on(channels, freq, slope)
+        else:
+            for ch in channels:
+                c = self.state.channels[ch - 1]
+                c.hp_freq, c.hp_slope = int(freq), int(slope)
+
+    def _write_lowpass(self, channels: List[int], freq: int, slope: int) -> None:
+        if self.device:
+            self.device.set_lowpass_on(channels, freq, slope)
+        else:
+            for ch in channels:
+                c = self.state.channels[ch - 1]
+                c.lp_freq, c.lp_slope = int(freq), int(slope)
+
+    def _write_eq(self, channels: List[int], bands: List[EqBand]):
+        if self.device:
+            self.device.set_eq_on(channels, bands)
+        else:
+            for ch in channels:
+                self.state.channels[ch - 1].eq = [EqBand(b.freq, b.gain_db, b.q, b.eq_type, b.shelf_q) for b in bands]
 
     def _set_band(self, i, freq=None, gain=None, q=None):
         b = self.ch.eq[i]
         freq = P.eq_freq_clamp(b.freq if freq is None else freq)
         gain = max(P.EQ_GAIN_MIN_DB, min(P.EQ_GAIN_MAX_DB, round(b.gain_db if gain is None else gain, 1)))
         q = max(P.EQ_Q_MIN, min(P.EQ_Q_MAX, round(b.q if q is None else q, 1)))
+        channels = self._eq_channels(self.cur_ch)
         if self.device:
-            self.device.set_eq_band(self.cur_ch, i + 1, freq, gain, q)
+            self.device.set_eq_band_on(channels, i + 1, freq, gain, q)
         else:
-            b.freq, b.gain_db, b.q = float(freq), gain, q
+            for ch in channels:
+                band = self.state.channels[ch - 1].eq[i]
+                band.freq, band.gain_db, band.q = float(freq), gain, q
         self.refresh_all()
 
     def flatten_eq(self):
         bands = [EqBand(float(f)) for f in P.DEFAULT_EQ_FREQS]
-        if self.device:
-            self.device.set_eq(self.cur_ch, bands)
-        else:
-            self.ch.eq = bands
+        self._write_eq(self._eq_channels(self.cur_ch), bands)
         self.refresh_all()
 
     def copy_eq(self):
@@ -929,12 +1195,48 @@ class MainWindow(QtWidgets.QMainWindow):
         if not ok:
             return
         dst = int(item.split()[0][2:])
-        bands = [EqBand(b.freq, b.gain_db, b.q) for b in self.state.channels[src - 1].eq]
-        if self.device:
-            self.device.set_eq(dst, bands)
-        else:
-            self.state.channels[dst - 1].eq = bands
-        self.log(f"Copied EQ from CH{src} to CH{dst}")
+        bands = [EqBand(b.freq, b.gain_db, b.q, b.eq_type, b.shelf_q) for b in self.state.channels[src - 1].eq]
+        targets = [dst]
+        partner = self._partner(dst)
+        if partner != src and self.profiles.active().eq_links[(dst - 1) // 2]:
+            targets.append(partner)
+        self._write_eq(targets, bands)
+        extra = f" and CH{partner}" if len(targets) > 1 else ""
+        self.log(f"Copied EQ from CH{src} to CH{dst}{extra}")
+
+    def _edit_input_name(self, index: int):
+        names = self.profiles.active().inputs
+        if not 0 <= index < len(names):
+            return
+        header = self.mix.horizontalHeader()
+
+        class HeaderNameEdit(QtWidgets.QLineEdit):
+            def keyPressEvent(self, e):
+                if e.key() == QtCore.Qt.Key_Escape:
+                    self.setProperty("cancel", True)
+                    self.clearFocus()
+                    return
+                super().keyPressEvent(e)
+
+        edit = HeaderNameEdit(names[index], header.viewport())
+        edit.setMaxLength(CHANNEL_NAME_MAX)
+        edit.selectAll()
+        edit.setGeometry(header.sectionViewportPosition(index), 0, header.sectionSize(index), header.viewport().height())
+        done = {"v": False}
+
+        def finish():
+            if done["v"]:
+                return
+            done["v"] = True
+            if not edit.property("cancel"):
+                self.profiles.set_input_name(index, edit.text())
+                self.mix.setHorizontalHeaderLabels(list(self.profiles.active().inputs))
+            edit.hide()
+            edit.deleteLater()
+
+        edit.editingFinished.connect(finish)
+        edit.show()
+        edit.setFocus()
 
     def on_mix_edit(self, item):
         o = item.row()
@@ -960,7 +1262,7 @@ class MainWindow(QtWidgets.QMainWindow):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save preset", "my-tune.json", "Preset (*.json)")
         if path:
             with open(path, "w", encoding="utf-8") as fh:
-                fh.write(self.state.to_json())
+                fh.write(self.state.to_tune_json())
             self.log(f"Saved {os.path.basename(path)}")
 
     def load_preset(self):
@@ -969,6 +1271,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         with open(path, encoding="utf-8") as fh:
             st = DspState.from_json(fh.read())
+        st.keep_layout_of(self.state)
         if self.device:
             self.device.state = st
             self.device.push_all()
@@ -981,6 +1284,7 @@ class MainWindow(QtWidgets.QMainWindow):
                f"App version: {__version__}",
                f"Computer: {sys.platform}, Python {sys.version.split()[0]}",
                f"Port: {self._last_port or 'never connected'}",
+               f"Car profile: {self.profiles.active().name}",
                f"Connected now: {'yes' if self.device else 'no'}"]
         dev = self.device
         if dev:
@@ -1068,6 +1372,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.phone_url.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         self.phone_url.setStyleSheet("font-size:11px")
         self.phone_status = QtWidgets.QLabel("Waiting for the phone…"); self.phone_status.setWordWrap(True)
+        for lab in (self.phone_steps, self.phone_url, self.phone_status):
+            lab.setMinimumWidth(0)
+            lab.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Preferred)
         g.addWidget(self.phone_qr, 0, 0, QtCore.Qt.AlignTop); g.addWidget(self.phone_steps, 0, 1)
         g.addWidget(self.phone_url, 1, 0, 1, 2); g.addWidget(self.phone_status, 2, 0, 1, 2)
         box.setVisible(False)

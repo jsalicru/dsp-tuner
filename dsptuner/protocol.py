@@ -250,6 +250,19 @@ def level_raw_to_db(raw: int) -> float:
     return raw / 2.0 - 60.0
 
 
+def amp_reading(data: bytes) -> Optional[tuple]:
+    """Supply voltage and temperature from an AMP_STATUS payload.
+
+    The JBL app shows both. Byte 0 is taken as tenths of a volt and byte 2
+    as a signed Celsius value. Compare a live reading with the JBL app
+    before trusting the scaling.
+    """
+    if not data or len(data) < 3:
+        return None
+    temp = data[2] - 256 if data[2] > 127 else data[2]
+    return data[0] / 10.0, temp
+
+
 def eq_gain_to_raw(db: float) -> int:
     db = max(EQ_GAIN_MIN_DB, min(EQ_GAIN_MAX_DB, db))
     return int(round(db * 10)) + 150
@@ -402,19 +415,35 @@ def delay_frame(ch: int, raw: int) -> bytes:
 
 
 def highpass_frame(ch: int, freq: int) -> bytes:
-    return build_frame(Cmd.HIGHPASS_FREQ, bytes([ch_mask(ch)]) + u16(eq_freq_clamp(freq)))
+    return highpass_channels_frame(ch_mask(ch), freq)
 
 
 def lowpass_frame(ch: int, freq: int) -> bytes:
-    return build_frame(Cmd.LOWPASS_FREQ, bytes([ch_mask(ch)]) + u16(eq_freq_clamp(freq)))
+    return lowpass_channels_frame(ch_mask(ch), freq)
+
+
+def highpass_channels_frame(mask: int, freq: int) -> bytes:
+    return build_frame(Cmd.HIGHPASS_FREQ, bytes([mask & 0xFF]) + u16(eq_freq_clamp(freq)))
+
+
+def lowpass_channels_frame(mask: int, freq: int) -> bytes:
+    return build_frame(Cmd.LOWPASS_FREQ, bytes([mask & 0xFF]) + u16(eq_freq_clamp(freq)))
 
 
 def highpass_slope_frame(ch: int, slope_db: int) -> bytes:
-    return three(Cmd.HIGHPASS_SLOPE, ch, 0, slope_to_index(slope_db))
+    return highpass_slope_channels_frame(ch_mask(ch), slope_db)
 
 
 def lowpass_slope_frame(ch: int, slope_db: int) -> bytes:
-    return three(Cmd.LOWPASS_SLOPE, ch, 0, slope_to_index(slope_db))
+    return lowpass_slope_channels_frame(ch_mask(ch), slope_db)
+
+
+def highpass_slope_channels_frame(mask: int, slope_db: int) -> bytes:
+    return build_frame(Cmd.HIGHPASS_SLOPE, [mask & 0xFF, 0, slope_to_index(slope_db)])
+
+
+def lowpass_slope_channels_frame(mask: int, slope_db: int) -> bytes:
+    return build_frame(Cmd.LOWPASS_SLOPE, [mask & 0xFF, 0, slope_to_index(slope_db)])
 
 
 def filter_mode_frame(ch: int, mode: int) -> bytes:

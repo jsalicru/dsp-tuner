@@ -5,11 +5,68 @@ import json
 import threading
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Sequence
 
 from . import protocol as P
 
 ROLES = ("full", "tweeter", "midrange", "woofer", "sub", "unused")
+
+# Where the speaker is mounted. The side is part of the location so a door
+# cannot be given a center. Ids are what gets stored; labels are for the UI.
+LOCATIONS = (
+    ("dash-l", "Dash L"), ("dash-c", "Dash C"), ("dash-r", "Dash R"),
+    ("front-door-l", "Front door L"), ("front-door-r", "Front door R"),
+    ("rear-door-l", "Rear door L"), ("rear-door-r", "Rear door R"),
+    ("rear-deck-l", "Rear deck L"), ("rear-deck-c", "Rear deck C"), ("rear-deck-r", "Rear deck R"),
+    ("trunk-l", "Trunk L"), ("trunk-c", "Trunk C"), ("trunk-r", "Trunk R"),
+)
+LOCATION_IDS = tuple(loc for loc, _label in LOCATIONS)
+_LOCATION_LABELS = dict(LOCATIONS)
+
+
+def location_label(location: str) -> str:
+    return _LOCATION_LABELS.get(location, location)
+
+
+def names_for_locations(locations: Sequence[str]) -> List[str]:
+    """The label of each mounting spot. A second speaker there is 'Front door L 2'."""
+    seen: Dict[str, int] = {}
+    names: List[str] = []
+    for loc in locations:
+        n = seen.get(loc, 0) + 1
+        seen[loc] = n
+        label = location_label(loc)
+        names.append(label if n == 1 else f"{label} {n}")
+    return names
+
+
+def is_generated_name(name: str, location: str) -> bool:
+    """True when `name` is still the label this location would have been given."""
+    label = location_label(location)
+    if name == label:
+        return True
+    prefix = f"{label} "
+    suffix = name[len(prefix):] if name.startswith(prefix) else ""
+    return suffix.isdigit() and int(suffix) >= 2
+
+
+def generated_name(location: str, taken: Sequence[str]) -> str:
+    """The first location label not already used by another channel."""
+    label = location_label(location)
+    used = set(taken)
+    if label not in used:
+        return label
+    n = 2
+    while f"{label} {n}" in used:
+        n += 1
+    return f"{label} {n}"
+
+
+def name_after_move(name: str, old_location: str, new_location: str, taken: Sequence[str]) -> str:
+    """Keep a typed name. A name that is still the old spot's label follows the move."""
+    if new_location == old_location or not is_generated_name(name, old_location):
+        return name
+    return generated_name(new_location, taken)
 
 
 @dataclass
@@ -29,6 +86,7 @@ def default_eq() -> List[EqBand]:
 class Channel:
     name: str
     role: str = "full"
+    location: str = "front-door-l"
     level_db: float = 0.0
     muted: bool = False
     inverted: bool = False
@@ -49,14 +107,19 @@ class Channel:
         return self.delay_raw * P.DELAY_CM_PER_RAW
 
 
-DEFAULT_NAMES = ("Front L tweeter", "Front R tweeter", "Front L mid", "Front R mid",
-                 "Front L woofer", "Front R woofer", "Sub 1", "Sub 2")
 DEFAULT_ROLES = ("tweeter", "tweeter", "midrange", "midrange", "woofer", "woofer", "sub", "sub")
+DEFAULT_LOCATIONS = ("dash-l", "dash-r", "front-door-l", "front-door-r",
+                     "front-door-l", "front-door-r", "trunk-l", "trunk-r")
+DEFAULT_NAMES = tuple(names_for_locations(DEFAULT_LOCATIONS))
+
+
+def _default_channels() -> List[Channel]:
+    return [Channel(n, r, loc) for n, r, loc in zip(DEFAULT_NAMES, DEFAULT_ROLES, DEFAULT_LOCATIONS)]
 
 
 @dataclass
 class DspState:
-    channels: List[Channel] = field(default_factory=lambda: [Channel(n, r) for n, r in zip(DEFAULT_NAMES, DEFAULT_ROLES)])
+    channels: List[Channel] = field(default_factory=_default_channels)
     main_volume_db: float = 0.0
     muted: bool = False
     sub_level_db: float = 0.0
@@ -67,12 +130,38 @@ class DspState:
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2)
 
+    def to_tune_json(self) -> str:
+        """Audio settings for a tune file.
+
+        Channel names, types, and locations belong to the car profile, so a
+        tune file leaves them out. Older files that still have them still load.
+        """
+        d = asdict(self)
+        for c in d["channels"]:
+            c.pop("name", None)
+            c.pop("role", None)
+            c.pop("location", None)
+        return json.dumps(d, indent=2)
+
+    def keep_layout_of(self, other: "DspState") -> None:
+        """Copy channel names, types, and locations from other. Audio settings stay."""
+        for dst, src in zip(self.channels, other.channels):
+            dst.name = src.name
+            dst.role = src.role
+            dst.location = src.location
+
     @staticmethod
     def from_json(text: str) -> "DspState":
         d = json.loads(text)
         chans = []
-        for c in d.pop("channels"):
+        for i, c in enumerate(d.pop("channels")):
             c["eq"] = [EqBand(**b) for b in c["eq"]]
+            if not isinstance(c.get("name"), str) or not c["name"].strip():
+                c["name"] = DEFAULT_NAMES[i] if i < len(DEFAULT_NAMES) else f"CH{i + 1}"
+            if c.get("role") not in ROLES:
+                c["role"] = DEFAULT_ROLES[i] if i < len(DEFAULT_ROLES) else "full"
+            if c.get("location") not in LOCATION_IDS:
+                c["location"] = DEFAULT_LOCATIONS[i] if i < len(DEFAULT_LOCATIONS) else "front-door-l"
             chans.append(Channel(**c))
         return DspState(channels=chans, **d)
 
@@ -263,10 +352,11 @@ class DspDevice:
         if self.link.mcu_type is not None:
             out.append(f"DSP model: {P.model_name(self.link.mcu_type)} (type {self.link.mcu_type}), "
                        f"firmware {self.link.mcu_version}")
-        if self.amp_status and len(self.amp_status) >= 3:
-            a = self.amp_status
-            out.append(f"Amp status raw: {a.hex(' ')} (guess: supply {a[0] / 10:.1f} V, "
-                       f"temperature {a[2] - 256 if a[2] > 127 else a[2]} C)")
+        reading = P.amp_reading(self.amp_status) if self.amp_status else None
+        if reading and self.amp_status:
+            volts, temp = reading
+            out.append(f"Amp status raw: {self.amp_status.hex(' ')} "
+                       f"(supply {volts:.1f} V, temperature {temp} C)")
         out.append(f"Status frames from the DSP: {self.link.heartbeats}, "
                    f"last frame {time.monotonic() - self.link.last_rx:.1f} s ago")
         out.append(f"Commands the DSP did not confirm in a row: {self.link.unacked_in_a_row}")
@@ -410,6 +500,10 @@ class DspDevice:
         self.state.main_volume_db = db
         self._send(P.single(P.Cmd.MAIN_VOLUME, P.level_db_to_raw(db)))
 
+    def set_sub_level(self, db: float) -> None:
+        self.state.sub_level_db = db
+        self._send(P.single(P.Cmd.SUB_LEVEL, P.level_db_to_raw(db)))
+
     def set_level(self, ch: int, db: float) -> None:
         self.state.channels[ch - 1].level_db = db
         self._send(P.ch_level_frame(ch, db))
@@ -426,36 +520,72 @@ class DspDevice:
         self.state.channels[ch - 1].delay_raw = raw
         self._send(P.delay_frame(ch, raw))
 
-    def set_highpass(self, ch: int, freq: int, slope: Optional[int] = None) -> None:
-        c = self.state.channels[ch - 1]
-        c.hp_freq = freq
-        self._send(P.highpass_frame(ch, freq))
+    def set_highpass_on(self, channels: Sequence[int], freq: int, slope: Optional[int] = None) -> None:
+        """Write one high-pass to every listed channel. Frequency and slope are one frame each."""
+        if not channels:
+            return
+        freq = int(freq)
+        mask = P.ch_mask(*channels)
+        for ch in channels:
+            self.state.channels[ch - 1].hp_freq = freq
+        self._send(P.highpass_channels_frame(mask, freq))
         if slope is not None:
-            c.hp_slope = slope
-            self._send(P.highpass_slope_frame(ch, slope))
+            slope = int(slope)
+            for ch in channels:
+                self.state.channels[ch - 1].hp_slope = slope
+            self._send(P.highpass_slope_channels_frame(mask, slope))
+
+    def set_lowpass_on(self, channels: Sequence[int], freq: int, slope: Optional[int] = None) -> None:
+        """Write one low-pass to every listed channel. Frequency and slope are one frame each."""
+        if not channels:
+            return
+        freq = int(freq)
+        mask = P.ch_mask(*channels)
+        for ch in channels:
+            self.state.channels[ch - 1].lp_freq = freq
+        self._send(P.lowpass_channels_frame(mask, freq))
+        if slope is not None:
+            slope = int(slope)
+            for ch in channels:
+                self.state.channels[ch - 1].lp_slope = slope
+            self._send(P.lowpass_slope_channels_frame(mask, slope))
+
+    def set_highpass(self, ch: int, freq: int, slope: Optional[int] = None) -> None:
+        self.set_highpass_on([ch], freq, slope)
 
     def set_lowpass(self, ch: int, freq: int, slope: Optional[int] = None) -> None:
-        c = self.state.channels[ch - 1]
-        c.lp_freq = freq
-        self._send(P.lowpass_frame(ch, freq))
-        if slope is not None:
-            c.lp_slope = slope
-            self._send(P.lowpass_slope_frame(ch, slope))
+        self.set_lowpass_on([ch], freq, slope)
+
+    def set_eq_band_on(self, channels: Sequence[int], band: int, freq: float, gain_db: float, q: float) -> None:
+        """Write one band to every listed channel in a single frame (channel mask)."""
+        if not channels:
+            return
+        freq_f = float(P.eq_freq_clamp(freq))
+        src = self.state.channels[channels[0] - 1].eq[band - 1]
+        for ch in channels:
+            b = self.state.channels[ch - 1].eq[band - 1]
+            b.freq, b.gain_db, b.q = freq_f, gain_db, q
+            b.eq_type, b.shelf_q = src.eq_type, src.shelf_q
+        self._send(P.eq_band_frame(P.ch_mask(*channels), band, freq_f, gain_db, q, src.eq_type, src.shelf_q))
 
     def set_eq_band(self, ch: int, band: int, freq: float, gain_db: float, q: float) -> None:
-        b = self.state.channels[ch - 1].eq[band - 1]
-        b.freq, b.gain_db, b.q = float(P.eq_freq_clamp(freq)), gain_db, q
-        self._send(P.eq_band_frame(P.ch_mask(ch), band, freq, gain_db, q, b.eq_type, b.shelf_q))
+        self.set_eq_band_on([ch], band, freq, gain_db, q)
+
+    def set_eq_on(self, channels: Sequence[int], bands: List[EqBand], force: bool = False) -> None:
+        """Send bands that differ on any listed channel, one frame per band."""
+        for i, b in enumerate(bands[:P.NUM_EQ_BANDS], start=1):
+            want = (P.eq_freq_clamp(b.freq), P.eq_gain_to_raw(b.gain_db), P.eq_q_to_raw(b.q))
+            same = all(
+                (P.eq_freq_clamp(self.state.channels[ch - 1].eq[i - 1].freq),
+                 P.eq_gain_to_raw(self.state.channels[ch - 1].eq[i - 1].gain_db),
+                 P.eq_q_to_raw(self.state.channels[ch - 1].eq[i - 1].q)) == want
+                for ch in channels)
+            if force or not same:
+                self.set_eq_band_on(channels, i, b.freq, b.gain_db, b.q)
 
     def set_eq(self, ch: int, bands: List[EqBand], force: bool = False) -> None:
         """Send only the bands that differ from what the DSP already has."""
-        cur = self.state.channels[ch - 1].eq
-        for i, b in enumerate(bands[:P.NUM_EQ_BANDS], start=1):
-            c = cur[i - 1]
-            same = (P.eq_freq_clamp(c.freq), P.eq_gain_to_raw(c.gain_db), P.eq_q_to_raw(c.q)) == \
-                (P.eq_freq_clamp(b.freq), P.eq_gain_to_raw(b.gain_db), P.eq_q_to_raw(b.q))
-            if force or not same:
-                self.set_eq_band(ch, i, b.freq, b.gain_db, b.q)
+        self.set_eq_on([ch], bands, force)
 
     def set_mix(self, out_ch: int, percents: List[int]) -> None:
         self.state.analog_mix[out_ch - 1] = list(percents)

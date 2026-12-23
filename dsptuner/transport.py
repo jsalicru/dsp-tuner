@@ -237,6 +237,9 @@ class Link:
         self._txq: "queue.Queue[TxJob]" = queue.Queue()
         self._queued: dict = {}
         self._qlock = threading.Lock()
+        self._outstanding = 0          # queued or in flight
+        self.unconfirmed = 0           # commands given up on since the link opened
+        self._settled = threading.Condition()
         self._thread = threading.Thread(target=self._run, name="dsp-reader", daemon=True)
         self._thread.start()
         self._tx_thread = threading.Thread(target=self._tx_run, name="dsp-writer", daemon=True)
@@ -310,8 +313,18 @@ class Link:
                 return old
             if key is not None:
                 self._queued[key] = job
+        with self._settled:
+            self._outstanding += 1
         self._txq.put(job)
         return job
+
+    def _finish(self, job: TxJob) -> None:
+        with self._settled:
+            self._outstanding -= 1
+            if not job.acked:
+                self.unconfirmed += 1
+            self._settled.notify_all()
+        job.done.set()
 
     def _tx_run(self) -> None:
         last_cmd_at: dict = {}
@@ -325,7 +338,7 @@ class Link:
                     self._queued.pop(job.key, None)
             f = job.frame
             if f is None or not self.alive:
-                job.done.set()
+                self._finish(job)
                 continue
             gap = MIN_GAP_S.get(f.cmd, 0.0) - (time.monotonic() - last_cmd_at.get(f.cmd, 0.0))
             if gap > 0:
@@ -349,10 +362,26 @@ class Link:
             self.unacked_in_a_row = 0 if job.acked else self.unacked_in_a_row + 1
             if self.unacked_in_a_row == 3:
                 self.traffic.note("the DSP has not confirmed the last 3 commands")
-            job.done.set()
+            self._finish(job)
+
+    @property
+    def pending(self) -> int:
+        """Commands still queued or waiting for the DSP's echo."""
+        return self._outstanding
 
     def idle(self) -> bool:
-        return self._txq.empty() and self._expect is None
+        return self._outstanding == 0
+
+    def settle(self, timeout: float) -> bool:
+        """Wait until every queued command was sent and answered (or given up on)."""
+        deadline = time.monotonic() + timeout
+        with self._settled:
+            while self._outstanding:
+                left = deadline - time.monotonic()
+                if left <= 0 or not self.alive:
+                    return False
+                self._settled.wait(min(left, 0.2))
+        return True
 
     def wait_for(self, cmd, timeout: float) -> Optional[P.Frame]:
         deadline = time.monotonic() + timeout

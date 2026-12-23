@@ -100,9 +100,9 @@ On Windows, the first time you pick the phone mic, Windows Firewall asks whether
 
 ### Getting the sweep into the DSP
 
-The six inputs come from the head unit (speaker level or RCA, set by the switch on the amp). Play the test sweep from that head unit. Phone over Wi-Fi, above, is the measurement microphone. A way for the app to start that playback on the head unit is still to come.
+The six inputs come from the head unit (speaker level or RCA, set by the switch on the amp). The app plays the sweep on this computer, so the computer's sound has to go through the head unit: pair the computer with the car stereo over **Bluetooth**, or run a cable from its headphone jack to the stereo's **AUX** input. Then pick that device as the **Output** in the Auto-tune tab. Phone over Wi-Fi, above, is only the measurement microphone. With Bluetooth playback, keep **Wireless mic** ticked, because the lag can change between sweeps.
 
-The Auto-tune tab's **Output** menu is a playback device on this computer. Use it with the simulator, or when the computer really is the audio source. On the real amp, leave the sweep to the head unit.
+Turn off the stereo's own EQ, loudness, and surround or time-alignment settings first, or they end up in the measurement. Auto-tune has been run on the simulator but not yet in a real car.
 
 If the mic and a computer output are different audio devices on a Mac and you get an audio error, create an Aggregate Device in Audio MIDI Setup that combines them, and pick it for both. The phone mic doesn't need this.
 

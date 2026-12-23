@@ -131,6 +131,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._slot_busy = False
         self._last_traffic: Optional[TrafficLog] = None
         self._last_port = ""
+        self.worker: Optional[TuneWorker] = None
+        self._traffic_timer: Optional[QtCore.QTimer] = None
+        self._applying = None
         self._refresh_timer = QtCore.QTimer(self, singleShot=True, interval=120, timeout=self.refresh_all)
         self._build()
         self._reload_cars()
@@ -575,8 +578,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.btn_tune.clicked.connect(self.start_tune); self.btn_apply.clicked.connect(self.apply_tune)
         self.phone_box = self._build_phone_box()
         self.at_form = f
-        self.audio_out.setToolTip("Where the test sweep plays. Usually the DSP's Bluetooth input, "
-                                  "or the headphone output cabled into the DSP.")
+        self.audio_out.setToolTip("Where the test sweep plays. It has to reach the amp through the car stereo: "
+                                  "pair this computer with the stereo over Bluetooth, or use its AUX input.")
         self.sweep_level.setToolTip("Start low. Raise it only if the mic level is too quiet.")
         self.adv_toggle = QtWidgets.QPushButton("Show advanced options"); self.adv_toggle.setObjectName("link")
         self.adv_toggle.setCheckable(True)
@@ -622,7 +625,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.audio_in.addItem(d)
             if n_out:
                 self.audio_out.addItem(d)
-        for i in range(self.audio_out.count()):         # the DSP's Bluetooth input is the easy choice
+        for i in range(self.audio_out.count()):         # the car stereo over Bluetooth is the easy choice
             if "bluetooth" in self.audio_out.itemText(i).lower() or "dsp" in self.audio_out.itemText(i).lower():
                 self.audio_out.setCurrentIndex(i); break
         self.audio_in.setCurrentIndex(0)
@@ -869,8 +872,35 @@ class MainWindow(QtWidgets.QMainWindow):
         self.log(f"Log saved to {path}")
         return path
 
+    def _tuning(self) -> bool:
+        return self.worker is not None and self.worker.isRunning()
+
+    def _ok_to_disconnect(self) -> bool:
+        """Leaving mid-measurement would keep the test mutes and flat EQ on the DSP, and
+        leaving mid-send would keep half a tune."""
+        if not self.device or not self.device.link.alive:
+            return True
+        if self._tuning():
+            QtWidgets.QMessageBox.information(
+                self, APP_NAME, "Auto-tune is still measuring. Wait until it has put your settings back, "
+                                "then disconnect.")
+            return False
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            self.device.link.settle(20.0)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        return True
+
     def toggle_connect(self):
         if self.device:
+            if not self._ok_to_disconnect():
+                return
+            if self._traffic_timer:
+                self._traffic_timer.stop(); self._traffic_timer = None
+            self._dsp_silent = False
+            self._download_warned = False
+            self._applying = None
             self.device.close(); self.device = None; self.sim = None
             self.profiles.apply_to(self.offline_state)
             self._set_conn("Offline", False); self.btn_connect.setText("Connect")
@@ -945,6 +975,14 @@ class MainWindow(QtWidgets.QMainWindow):
             self.traffic_view.verticalScrollBar().setValue(self.traffic_view.verticalScrollBar().maximum())
             self._sync_amp()
             link = self.device.link
+            self.device.check_download()
+            if self.device.download_failed and not getattr(self, "_download_warned", False):
+                self._download_warned = True
+                self.log("The DSP's settings did not finish loading, so changes are held back. "
+                         "Use File → Read everything from DSP to try again.")
+            elif self.device.params_complete:
+                self._download_warned = False
+            self._check_applied()
             if not link.alive:
                 self.log("Lost the USB connection to the DSP")
                 self.toggle_connect()
@@ -1269,10 +1307,19 @@ class MainWindow(QtWidgets.QMainWindow):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open preset", "", "Preset (*.json)")
         if not path:
             return
-        with open(path, encoding="utf-8") as fh:
-            st = DspState.from_json(fh.read())
+        try:
+            with open(path, encoding="utf-8") as fh:
+                st = DspState.from_json(fh.read())
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            QtWidgets.QMessageBox.warning(self, APP_NAME, f"That file isn't a DSP Tuner tune:\n{exc}")
+            return
+        if self.device and not self.device.params_complete:
+            QtWidgets.QMessageBox.information(self, APP_NAME, "The DSP's settings are still loading. "
+                                              "Wait a moment, then open the file again.")
+            return
         st.keep_layout_of(self.state)
         if self.device:
+            st.keep_band_types_of(self.state)
             self.device.state = st
             self.device.push_all()
         else:
@@ -1567,13 +1614,33 @@ class MainWindow(QtWidgets.QMainWindow):
     def apply_tune(self):
         if not (self.result and self.device):
             return
+        self._applying = self.device.link.unconfirmed
         self.tuner.apply(self.result)
-        self.log("Applied the auto-tune to the DSP")
-        self.tune_info.setText("Applied. Fine-tune by ear on the Tune tab, and save your tune with File → Save preset.")
+        self.log("Sending the auto-tune to the DSP")
+        self.tune_info.setText("Sending the new settings to the DSP. Keep the USB cable in…")
         self.btn_apply.setEnabled(False)
         self.refresh_all()
 
+    def _check_applied(self):
+        """Report the outcome once the DSP has answered every setting of an applied tune."""
+        if self._applying is None or not self.device.link.idle():
+            return
+        missed = self.device.link.unconfirmed - self._applying
+        self._applying = None
+        if missed:
+            self.log(f"The DSP did not confirm {missed} of the auto-tune settings")
+            self.tune_info.setText(f"The DSP did not confirm {missed} settings. Check the USB cable, then press "
+                                   "<b>Apply to DSP</b> again.")
+            self.btn_apply.setEnabled(self.result is not None)
+        else:
+            self.log("Applied the auto-tune. The DSP confirmed every setting.")
+            self.tune_info.setText("Applied. Fine-tune by ear on the Tune tab, and save your tune to a slot on the "
+                                   "Presets tab.")
+
     def closeEvent(self, e):
+        if not self._ok_to_disconnect():
+            e.ignore()
+            return
         if self.device:
             self.device.close()
         if self.phone_server:

@@ -101,3 +101,33 @@ def test_dsp_that_never_answers_link_complete_still_gets_read():
     assert any("trying a settings request anyway" in l for l in log.lines)
     assert wait(lambda: dev.params_complete, 5)
     dev.close()
+
+
+def test_a_lost_settings_page_is_asked_for_again():
+    sim = SimulatedDsp()
+    handle, lost = sim._handle, []
+
+    def drop_one(f):
+        if f.cmd == P.Cmd.REQUEST_PARAMETERS and f.data[1] == 2 and not lost:
+            lost.append(f)
+            return
+        handle(f)
+    sim._handle = drop_one
+    dev = DspDevice(Link(sim))
+    dev.PAGE_TIMEOUT_S = 0.1
+    assert dev.connect()
+    assert wait(lambda: bool(lost)) and not dev.params_complete
+    assert wait(lambda: dev.check_download() or dev.params_complete)
+    dev.close()
+
+
+def test_a_dead_download_gives_up_and_says_so():
+    sim = SimulatedDsp()
+    handle = sim._handle
+    sim._handle = lambda f: None if f.cmd == P.Cmd.REQUEST_PARAMETERS and f.data[1] == 2 else handle(f)
+    dev = DspDevice(Link(sim))
+    dev.PAGE_TIMEOUT_S = 0.05
+    assert dev.connect()
+    assert wait(lambda: dev.check_download() or dev.download_failed)
+    assert not dev.params_complete
+    dev.close()

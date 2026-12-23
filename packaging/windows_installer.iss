@@ -1,6 +1,6 @@
 ; Inno Setup script: builds DSP-Tuner-Setup.exe from dist\DSP Tuner
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.0.0"
 #endif
 
 [Setup]

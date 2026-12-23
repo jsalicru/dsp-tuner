@@ -150,6 +150,14 @@ class DspState:
             dst.role = src.role
             dst.location = src.location
 
+    def keep_band_types_of(self, other: "DspState") -> None:
+        """Copy the EQ type and shelf Q bytes from other. What they mean is not known
+        yet, and files made in the simulator hold 0 where a real unit reports 1 and 7,
+        so a file must not change them on the DSP."""
+        for dst, src in zip(self.channels, other.channels):
+            for b, sb in zip(dst.eq, src.eq):
+                b.eq_type, b.shelf_q = sb.eq_type, sb.shelf_q
+
     @staticmethod
     def from_json(text: str) -> "DspState":
         d = json.loads(text)
@@ -278,6 +286,7 @@ class DspDevice:
         self._downloading = False
         self._lock = threading.Lock()
         self._pending: Dict[tuple, List[float]] = {}
+        self._unconfirmed_seen = 0
         # On-device preset slots
         self.num_slots = P.NUM_PRESET_SLOTS
         self.slot_map = 0
@@ -288,6 +297,10 @@ class DspDevice:
         self._ready = threading.Event()
         self._page_retry = 0
         self._reload_after_recall = False
+        self._page = 1
+        self._page_at = time.monotonic()
+        self._page_resends = 0
+        self.download_failed = False
         link.on_frame = self._on_frame
 
     ECHO_WINDOW_S = 1.5
@@ -308,6 +321,7 @@ class DspDevice:
             elif f.cmd == P.Cmd.AMP_STATUS:
                 self.amp_status = bytes(f.data)
             return   # link housekeeping and status chatter, not settings
+        self._page_at = time.monotonic()
         if f.cmd in _SLOT_CMDS:
             self._on_slot_frame(f)
             if self.on_change:
@@ -336,8 +350,11 @@ class DspDevice:
         self.params_complete = False
         self._ready.clear()
         self._page_retry = 0
+        self._start_download_clock()
         ok = self.link.handshake(progress=progress)
-        self._downloading = ok
+        self._page_at = time.monotonic()
+        # A short download can finish before the handshake call returns.
+        self._downloading = ok and not self.params_complete
         t = self.link.mcu_type
         if t is not None:
             self.link.traffic.note(f"model: {P.model_name(t)}, firmware {self.link.mcu_version}")
@@ -373,6 +390,40 @@ class DspDevice:
         """
         return self._ready.wait(timeout)
 
+    PAGE_TIMEOUT_S = 8.0       # the vendor DLL asks again after this long
+    PAGE_MAX_RESENDS = 3
+
+    def _start_download_clock(self) -> None:
+        self._page = 1
+        self._page_at = time.monotonic()
+        self._page_resends = 0
+        self.download_failed = False
+
+    def check_download(self) -> None:
+        """Call now and then. Asks for a settings page again when the DSP went quiet
+        in the middle of the download; without that, one lost frame would hold back
+        every later change. Only sends the read-only settings request."""
+        if not self._downloading or self.params_complete or self.download_failed:
+            return
+        if time.monotonic() - self._page_at < self.PAGE_TIMEOUT_S:
+            return
+        if self._page_resends >= self.PAGE_MAX_RESENDS:
+            self.download_failed = True
+            self.link.traffic.note(f"settings page {self._page} never finished; giving up")
+            return
+        self._page_resends += 1
+        self._page_at = time.monotonic()
+        self.link.traffic.note(f"settings page {self._page} stalled, asking for it again")
+        self.link.send(P.request_parameters_frame(self._page))
+
+    def settle(self, timeout: float = 60.0) -> bool:
+        """Wait until every change made so far has reached the DSP. Setters only queue
+        their commands. True when the DSP confirmed all of them since the last call."""
+        done = self.link.settle(timeout)
+        missed = self.link.unconfirmed - self._unconfirmed_seen
+        self._unconfirmed_seen = self.link.unconfirmed
+        return done and missed == 0
+
     # --------------------------------------------- state pages and preset slots
     def _on_slot_frame(self, f: P.Frame) -> None:
         d = f.data
@@ -389,9 +440,12 @@ class DspDevice:
             else:
                 self._page_retry = 0
                 if page < P.NUM_PARAM_PAGES:
+                    self._page = page + 1
+                    self._page_resends = 0
                     self.link.send(P.request_parameters_frame(page + 1), pace=self.PACE_S)
                 else:
                     self.params_complete = True
+                    self.download_failed = False
                     self._downloading = False
                     self._ready.set()
             return
@@ -601,6 +655,7 @@ class DspDevice:
         self._downloading = True
         self._ready.clear()
         self._page_retry = 0
+        self._start_download_clock()
         with self._lock:
             self._pending.clear()
         self.link.send(P.request_parameters_frame(1), pace=self.PACE_S)

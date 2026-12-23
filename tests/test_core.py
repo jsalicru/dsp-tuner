@@ -292,3 +292,80 @@ def test_tune_file_omits_channel_names_and_roles():
     assert loaded.channels[0].role == "woofer"
     assert loaded.channels[0].location == "front-door-l"
     assert loaded.channels[0].level_db == -4.5
+
+
+def test_autotune_waits_for_the_dsp_before_every_sweep():
+    """Setters only queue commands, so check what the DSP itself has when a sweep starts."""
+    sim, dev = make_device()
+    assert dev.connect() and dev.wait_ready(2)
+    write = sim.write
+
+    def slow_write(data):          # a real unit takes tens of ms per command
+        time.sleep(0.004)
+        write(data)
+    sim.write = slow_write
+    car = VirtualCar()
+    seen = []
+
+    def measure(ch):
+        c = sim.state.channels[ch - 1]
+        seen.append((ch, c.role, c.hp_freq, [i for i, x in enumerate(sim.state.channels, 1) if not x.muted]))
+        return car.measure(dev.state, ch)
+
+    AutoTuner(dev, measure).run()
+    assert [s[3] for s in seen] == [[ch] for ch in range(1, 9)]
+    assert all(hp >= 2000 for _ch, role, hp, _m in seen if role == "tweeter")
+    dev.close()
+
+
+def test_autotune_plays_nothing_when_the_dsp_does_not_confirm():
+    sim, dev = make_device()
+    assert dev.connect() and dev.wait_ready(2)
+    sim.echo_sets = False
+    submit = dev.link.submit
+    dev.link.submit = lambda raw, ack_timeout=None, key=None: submit(raw, 0.005, key)
+    played = []
+    with pytest.raises(RuntimeError, match="did not confirm"):
+        AutoTuner(dev, played.append).run()
+    assert played == []
+    dev.close()
+
+
+def test_autotune_plays_nothing_before_the_settings_are_read():
+    sim, dev = make_device()          # never connected, so writes are held back
+    dev.wait_ready = lambda timeout=0: False
+    played = []
+    with pytest.raises(RuntimeError, match="not finished loading"):
+        AutoTuner(dev, played.append).run()
+    assert played == []
+    dev.close()
+
+
+def test_phone_mic_range_limits_the_eq():
+    from dsptuner.autoeq import FitOptions
+    sim, dev = make_device()
+    assert dev.connect() and dev.wait_ready(2)
+    car = VirtualCar()
+    tuner = AutoTuner(dev, lambda ch: car.measure(dev.state, ch), fit_opts=FitOptions(fmin=45.0, fmax=12000.0))
+    res = tuner.run()
+    used = [b.freq for c in res.state.channels for b in c.eq if b.gain_db]
+    assert used and min(used) >= 45 and max(used) <= 12000
+    dev.close()
+
+
+def test_loading_a_tune_keeps_the_units_band_types():
+    live, tune = DspState(), DspState()
+    for b in live.channels[0].eq:
+        b.eq_type, b.shelf_q = 1, 7
+    tune.channels[0].eq[0].gain_db = -3.0
+    tune.keep_band_types_of(live)
+    b = tune.channels[0].eq[0]
+    assert (b.eq_type, b.shelf_q, b.gain_db) == (1, 7, -3.0)
+
+
+def test_version_is_the_same_everywhere():
+    import pathlib
+    import re
+    import dsptuner
+    text = (pathlib.Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+    assert re.search(r'^version = "(.+)"', text, re.M).group(1) == dsptuner.__version__

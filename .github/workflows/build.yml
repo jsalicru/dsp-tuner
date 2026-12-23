@@ -91,7 +91,7 @@ jobs:
           plutil -replace 0.BundleIsRelocatable -bool NO component.plist
           plutil -replace 0.BundleIsVersionChecked -bool NO component.plist
           pkgbuild --root pkgroot --component-plist component.plist --install-location /Applications \
-            --identifier com.dsptuner.app --version 0.1.0 DSPTuner-component.pkg
+            --identifier com.dsptuner.app --version "$(python -c 'import dsptuner; print(dsptuner.__version__)')" DSPTuner-component.pkg
           cat > distribution.xml <<'XML'
           <?xml version="1.0" encoding="utf-8"?>
           <installer-gui-script minSpecVersion="2">
@@ -118,7 +118,8 @@ jobs:
           $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          & $iscc packaging\windows_installer.iss
+          $ver = python -c "import dsptuner; print(dsptuner.__version__)"
+          & $iscc "/DAppVersion=$ver" packaging\windows_installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem installers
       - name: Linux app (.AppImage)

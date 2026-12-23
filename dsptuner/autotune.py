@@ -92,6 +92,15 @@ def passband(ch: Channel) -> Tuple[float, float]:
     return lo, max(hi, lo * 1.5)
 
 
+def eq_range(ch: Channel, opts: FitOptions) -> Tuple[float, float]:
+    """Where a channel is levelled and equalised: its passband, cut down to the range
+    the mic can be trusted in (opts.fmin..fmax, narrower for phone mics)."""
+    lo, hi = passband(ch)
+    mic_lo, mic_hi = max(lo, opts.fmin), min(hi, opts.fmax)
+    # A channel that plays almost entirely outside the mic's range still needs a level.
+    return (mic_lo, mic_hi) if mic_hi >= mic_lo * 1.25 else (lo, hi)
+
+
 @dataclass
 class ChannelReport:
     ch: int
@@ -156,6 +165,14 @@ class AutoTuner:
             dev.set_level(i, 0.0)
             dev.set_eq(i, default_eq())
 
+    def _settle(self, what: str) -> None:
+        """Setters only queue commands. Block until the DSP has confirmed them, so no
+        sweep plays through a speaker whose high-pass or mute is still on its way."""
+        settle = getattr(self.device, "settle", None)
+        if settle and not settle():
+            raise RuntimeError(f"The DSP did not confirm {what}, so the measurement was stopped before "
+                               "playing any more sound. Check the USB cable and try again.")
+
     def measure_all(self) -> Dict[int, Measurement]:
         dev = self.device
         chans = self.active_channels()
@@ -178,8 +195,10 @@ class AutoTuner:
                         if ref != ch:
                             dev.set_mute(ref, True)
                             dev.set_mute(ch, False)
+                    self._settle("the speaker mutes")
                     results[ch] = self.measure_fn(ch, switch)
                 else:
+                    self._settle("the speaker mutes")
                     results[ch] = self.measure_fn(ch)
         finally:
             for i, m in original_mutes.items():
@@ -233,7 +252,7 @@ class AutoTuner:
         offsets = {}
         for ch in ms:
             c = new.channels[ch - 1]
-            lo, hi = passband(c)
+            lo, hi = eq_range(c, self.fit_opts)
             sel = (f >= lo) & (f <= hi)
             h = raw[ch] * channel_response(f, c, include_delay=False)
             offsets[ch] = float(np.mean(db(h)[sel] - tgt_full[sel]))
@@ -247,7 +266,7 @@ class AutoTuner:
         fits: Dict[int, FitResult] = {}
         for ch in ms:
             c = new.channels[ch - 1]
-            lo, hi = passband(c)
+            lo, hi = eq_range(c, self.fit_opts)
             h = raw[ch] * channel_response(f, c, include_delay=False)
             opts = copy.copy(self.fit_opts)
             opts.fmin, opts.fmax = lo, hi
@@ -302,10 +321,16 @@ class AutoTuner:
         wait = getattr(self.device, "wait_ready", None)
         if wait and not wait(0):
             self.progress("Waiting for the DSP's settings")
-            wait(5.0)
+            if not wait(15.0):
+                raise RuntimeError("The DSP's settings have not finished loading, so nothing was played. "
+                                   "Use File → Read everything from DSP, then try again.")
+        settle = getattr(self.device, "settle", None)
+        if settle:
+            settle()        # let earlier edits finish; only what follows has to be confirmed
         self._original_state = copy.deepcopy(self.device.state)
         try:
             self.prepare(use_suggested_crossovers)
+            self._settle("the protective crossovers")
             ms = self.measure_all()
         finally:
             # leave the DSP exactly as it was until the user presses Apply
